@@ -128,7 +128,7 @@ export interface TimelineEvent {
 export type TaskPriority = 'highest' | 'high' | 'medium' | 'low' | 'lowest'
 export type TaskStatus = string
 export type TaskType = 'sprint' | 'urgent'
-export type JiraSyncStatus = 'pending' | 'synced' | 'error' | 'not_configured' | 'unmapped'
+export type JiraSyncStatus = 'draft' | 'pending' | 'synced' | 'error' | 'not_configured' | 'unmapped'
 
 export interface TaskAttachment {
   id: string
@@ -208,6 +208,7 @@ export interface TaskItem {
   source: 'remo' | 'jira'
   jira_issue_key: string | null
   jira_sync_status: JiraSyncStatus
+  is_draft: boolean
   jira_sync_error: string | null
   jira_url: string | null
   jira_status_id: string | null

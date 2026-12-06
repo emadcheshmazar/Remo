@@ -34,6 +34,7 @@ function TasksContent() {
     due: (params.get('due') as TaskFilterState['due']) || '',
     pipeline: (params.get('pipeline') as TaskFilterState['pipeline']) || '',
     unsynced: false,
+    drafts: params.get('drafts') === '1',
     labelId: '',
     assigneeId: '',
     q: '',
@@ -63,6 +64,7 @@ function TasksContent() {
     pipeline: filters.pipeline || undefined,
     label_id: filters.labelId || undefined,
     unsynced: filters.unsynced || undefined,
+    drafts: filters.drafts || undefined,
     roots_only: true,
     assignee_id: filters.assigneeId || undefined,
     q: filters.q || undefined,
@@ -129,6 +131,7 @@ function TasksContent() {
     if (filters.due) count += 1
     if (filters.pipeline) count += 1
     if (filters.unsynced) count += 1
+    if (filters.drafts) count += 1
     if (filters.labelId) count += 1
     if (filters.assigneeId) count += 1
     if (filters.q.trim()) count += 1
@@ -162,6 +165,7 @@ function TasksContent() {
             due: '',
             pipeline: '',
             unsynced: false,
+            drafts: false,
             labelId: '',
             assigneeId: '',
             q: '',

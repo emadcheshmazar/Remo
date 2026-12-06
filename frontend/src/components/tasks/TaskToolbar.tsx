@@ -13,6 +13,7 @@ export interface TaskFilterState {
   due: '' | 'hot' | 'overdue' | 'today' | 'week' | 'ets'
   pipeline: '' | 'backlog' | 'approved'
   unsynced: boolean
+  drafts: boolean
   labelId: string
   assigneeId: string
   q: string
@@ -229,6 +230,15 @@ export function TaskToolbar({
                 className="rounded border-ink-300 text-accent-700 focus:ring-accent-500"
               />
               {t('task_unsynced')}
+            </label>
+            <label className="flex items-center gap-2 pt-6 text-sm text-ink-600 dark:text-ink-300">
+              <input
+                type="checkbox"
+                checked={filters.drafts}
+                onChange={(e) => setFilters({ drafts: e.target.checked })}
+                className="rounded border-ink-300 text-accent-700 focus:ring-accent-500"
+              />
+              {t('task_drafts')}
             </label>
             {canManageJira && (
               <div className="sm:col-span-2 flex flex-wrap items-end gap-2">

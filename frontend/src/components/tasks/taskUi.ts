@@ -21,6 +21,7 @@ export const STATUS_KEY: Record<string, TKey> = {
 }
 
 export const SYNC_KEY: Record<JiraSyncStatus, TKey> = {
+  draft: 'sync_draft',
   synced: 'sync_synced',
   pending: 'sync_pending',
   error: 'sync_error',
@@ -44,6 +45,7 @@ export const STATUS_CLASS: Record<string, string> = {
 }
 
 export const SYNC_CLASS: Record<JiraSyncStatus, string> = {
+  draft: 'border border-dashed border-ink-300 bg-ink-50 text-ink-600 dark:border-ink-600 dark:bg-ink-900 dark:text-ink-300',
   synced: 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300',
   pending: 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-200',
   error: 'bg-red-100 text-red-700 dark:bg-red-900/40 dark:text-red-300',

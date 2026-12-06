@@ -80,6 +80,14 @@ export default function TaskDetailPage() {
       useToastStore.getState().push(t('task_updated'), 'success')
     },
   })
+  const publish = useMutation({
+    mutationFn: () => tasksService.publish(id),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['task', id] })
+      qc.invalidateQueries({ queryKey: ['tasks'] })
+      useToastStore.getState().push(t('task_published'), 'success')
+    },
+  })
 
   if (!hydrated || !user || user.role === 'ADMIN') return null
   const data = task.data
@@ -276,8 +284,9 @@ export default function TaskDetailPage() {
           <aside className="space-y-4 lg:sticky lg:top-20 self-start">
             <div className="remo-panel p-4 space-y-3">
               <h2 className="text-[11px] uppercase tracking-wide text-ink-400">{t('task_status')}</h2>
+              {data.is_draft && <p className="text-xs text-ink-500">{t('task_draft_hint')}</p>}
               <div className="flex flex-wrap gap-1.5">
-                {data.can_edit && transitionColumns.map((status) => (
+                {data.can_edit && !data.is_draft && transitionColumns.map((status) => (
                   <button
                     key={status}
                     disabled={(data.board_column || data.status) === status || transition.isPending}
@@ -291,7 +300,12 @@ export default function TaskDetailPage() {
             </div>
 
             <div className="remo-panel p-4 space-y-2">
-              {data.can_approve && data.approval_status !== 'approved' && (
+              {data.is_draft && (
+                <button onClick={() => publish.mutate()} disabled={publish.isPending} className="remo-btn-primary w-full">
+                  {t('task_publish')}
+                </button>
+              )}
+              {data.can_approve && !data.is_draft && data.approval_status !== 'approved' && (
                 <button
                   onClick={() => approve.mutate(true)}
                   disabled={approve.isPending || data.needs_assignment}
@@ -300,7 +314,7 @@ export default function TaskDetailPage() {
                   {t('task_approve')}
                 </button>
               )}
-              {data.can_approve && data.approval_status === 'approved' && (
+              {data.can_approve && !data.is_draft && data.approval_status === 'approved' && (
                 <button onClick={() => approve.mutate(false)} disabled={approve.isPending} className="remo-btn-secondary w-full">
                   {t('task_revoke_approval')}
                 </button>
@@ -315,12 +329,12 @@ export default function TaskDetailPage() {
                   {t('task_edit')}
                 </button>
               )}
-              {data.can_retry_sync && data.jira_sync_status !== 'synced' && (
+              {data.can_retry_sync && !data.is_draft && data.jira_sync_status !== 'synced' && (
                 <button onClick={() => retry.mutate()} className="remo-btn-secondary w-full text-amber-700">
                   {t('task_retry_sync')}
                 </button>
               )}
-              {data.can_cancel && data.status !== 'cancelled' && (
+              {data.can_cancel && !data.is_draft && data.status !== 'cancelled' && (
                 <button onClick={() => cancel.mutate()} className="remo-btn-ghost w-full text-heat-600">
                   {t('task_cancel_task')}
                 </button>

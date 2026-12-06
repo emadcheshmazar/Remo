@@ -10,6 +10,7 @@ export interface TaskListParams {
   pipeline?: 'backlog' | 'approved'
   label_id?: string
   unsynced?: boolean
+  drafts?: boolean
   needs_assignment?: boolean
   parent_task_id?: string
   roots_only?: boolean
@@ -31,6 +32,7 @@ export interface TaskWriteBody {
   parent_task_id?: string | null
   repo_name?: string | null
   auto_approve?: boolean
+  draft?: boolean
   assignee_ids?: string[]
   label_ids?: string[]
 }
@@ -57,6 +59,9 @@ export const tasksService = {
 
   cancel: (id: string) =>
     api.delete<TaskDetail>(`/api/v1/tasks/${id}`),
+
+  publish: (id: string) =>
+    api.post<TaskDetail>(`/api/v1/tasks/${id}/publish`),
 
   retrySync: (id: string) =>
     api.post<TaskDetail>(`/api/v1/tasks/${id}/sync/retry`),

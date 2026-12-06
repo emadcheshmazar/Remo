@@ -143,16 +143,20 @@ export function TaskSheet({
   }
 
   const save = useMutation({
-    mutationFn: async (body: TaskWriteBody) => {
+    mutationFn: async ({ body, asDraft }: { body: TaskWriteBody; asDraft: boolean }) => {
       if (task) {
         const updated = await tasksService.update(task.id, {
           ...body,
           assignee_ids: body.assignee_ids?.slice(0, 1),
         })
         await uploadPending([task.id])
+        if (task.is_draft && !asDraft) {
+          const published = await tasksService.publish(task.id)
+          return { tasks: [published.data] }
+        }
         return { tasks: [updated.data] }
       }
-      const created = await tasksService.create(body)
+      const created = await tasksService.create({ ...body, draft: asDraft })
       await uploadPending(created.data.tasks.map((row) => row.id))
       return created.data
     },
@@ -161,7 +165,9 @@ export function TaskSheet({
       const toast = useToastStore.getState()
       const first = result.tasks[0]
       const count = result.tasks.length
-      if (count > 1) {
+      if (first?.is_draft) {
+        toast.push(t('task_draft_saved'), 'info')
+      } else if (count > 1) {
         toast.push(`${t('task_created')} ×${count}`, 'success')
       } else if (first?.jira_issue_key && first.jira_sync_status === 'synced') {
         toast.push(`${t('task_synced_toast')} ${first.jira_issue_key}`, 'success')
@@ -187,14 +193,14 @@ export function TaskSheet({
 
   if (!open) return null
 
-  const submit = () => {
+  const submit = (asDraft = false) => {
     const estimate = (Number(hours) || 0) * 60 + (Number(mins) || 0)
     if (!title.trim()) { setError(t('task_title')); return }
     if (!isUrgent && estimate < 1) { setError(t('task_estimate')); return }
     if (!canLeaveUnassigned && assigneeIds.length < 1) { setError(t('task_assignees')); return }
     if (task && assigneeIds.length > 1) { setError(t('task_one_assignee')); return }
     setError('')
-    save.mutate({
+    save.mutate({ asDraft, body: {
       title: title.trim(),
       estimate_minutes: estimate > 0 ? estimate : null,
       due_date: jalaliToIso(dueJy, dueJm, safeDay),
@@ -212,7 +218,7 @@ export function TaskSheet({
         : null,
       assignee_ids: assigneeIds,
       label_ids: labelIds,
-    })
+    } })
   }
 
   const toggleAssignee = (id: string) => {
@@ -527,8 +533,13 @@ export function TaskSheet({
         </div>
         <div className="px-5 py-4 border-t border-ink-100 dark:border-ink-800 flex justify-end gap-2">
           <button onClick={onClose} className="remo-btn-ghost">{t('cancel')}</button>
-          <button onClick={submit} disabled={save.isPending} className="remo-btn-primary">
-            {save.isPending ? t('saving') : t('task_save')}
+          {(!task || task.is_draft) && (
+            <button onClick={() => submit(true)} disabled={save.isPending} className="remo-btn-secondary">
+              {t('task_save_draft')}
+            </button>
+          )}
+          <button onClick={() => submit(false)} disabled={save.isPending} className="remo-btn-primary">
+            {save.isPending ? t('saving') : task?.is_draft ? t('task_publish') : t('task_save')}
           </button>
         </div>
       </div>
