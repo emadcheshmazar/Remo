@@ -27,3 +27,16 @@ async def test_epic_key_roundtrip(client, manager_token):
 async def test_epic_key_rejected(client, manager_token):
     response = await client.post("/api/v1/tasks", json=_body(epic_key="not an epic"), headers=_auth(manager_token))
     assert response.status_code == 422
+
+
+async def test_epic_key_rejects_spec_violations(client, manager_token):
+    for bad in ("A-1", "MY_PROJ-5"):
+        response = await client.post("/api/v1/tasks", json=_body(epic_key=bad), headers=_auth(manager_token))
+        assert response.status_code == 422, bad
+
+
+async def test_epic_key_patch_rejected(client, manager_token):
+    created = await client.post("/api/v1/tasks", json=_body(), headers=_auth(manager_token))
+    task_id = created.json()["tasks"][0]["id"]
+    response = await client.patch(f"/api/v1/tasks/{task_id}", json={"epic_key": "not an epic"}, headers=_auth(manager_token))
+    assert response.status_code == 422

@@ -50,7 +50,7 @@ class TaskApproval:
     ALL = (pending, approved)
 
 
-_EPIC_KEY_RE = re.compile(r"[A-Z][A-Z0-9_]*-\d+")
+_EPIC_KEY_RE = re.compile(r"[A-Z][A-Z0-9]+-\d+")
 
 
 def normalize_epic_key(value: str | None) -> str | None:
