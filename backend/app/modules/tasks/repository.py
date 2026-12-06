@@ -36,6 +36,7 @@ class TaskRepository:
         *,
         org_manager_id: uuid.UUID | None,
         include_org: bool,
+        actor_id: uuid.UUID,
     ):
         clauses = []
         if viewer_ids:
@@ -50,7 +51,8 @@ class TaskRepository:
             clauses.append(and_(Task.org_manager_id.is_(None), Task.source == "jira"))
         if not clauses:
             return None
-        return or_(*clauses)
+        # Drafts are private to their author, whatever else would make them visible.
+        return and_(or_(*clauses), or_(Task.is_draft.is_(False), Task.reporter_id == actor_id))
 
     async def list_visible(
         self,
@@ -75,8 +77,11 @@ class TaskRepository:
         roots_only: bool,
         assignee_id: uuid.UUID | None,
         q: str | None,
+        drafts: bool = False,
     ) -> list[Task]:
-        scope_clause = self._scope_clause(viewer_ids, org_manager_id=org_manager_id, include_org=include_org)
+        scope_clause = self._scope_clause(
+            viewer_ids, org_manager_id=org_manager_id, include_org=include_org, actor_id=actor_id
+        )
         if scope_clause is None:
             return []
         stmt = select(Task).where(scope_clause)
@@ -103,7 +108,9 @@ class TaskRepository:
             linked = select(TaskLabelLink.task_id).where(TaskLabelLink.label_id == label_id)
             stmt = stmt.where(Task.id.in_(linked))
         if unsynced:
-            stmt = stmt.where(Task.jira_sync_status != "synced")
+            stmt = stmt.where(Task.jira_sync_status != "synced", Task.is_draft.is_(False))
+        if drafts:
+            stmt = stmt.where(Task.is_draft.is_(True))
         if hot:
             # Hot queue = urgent OR overdue, still open.
             clauses = [Task.task_type == "urgent"]
@@ -151,8 +158,11 @@ class TaskRepository:
         *,
         org_manager_id: uuid.UUID | None,
         include_org: bool,
+        actor_id: uuid.UUID,
     ) -> Task | None:
-        scope_clause = self._scope_clause(viewer_ids, org_manager_id=org_manager_id, include_org=include_org)
+        scope_clause = self._scope_clause(
+            viewer_ids, org_manager_id=org_manager_id, include_org=include_org, actor_id=actor_id
+        )
         if scope_clause is None:
             return None
         result = await self.session.execute(select(Task).where(Task.id == task_id, scope_clause))

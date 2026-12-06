@@ -50,6 +50,7 @@ async def list_tasks(
     roots_only: bool = True,
     assignee_id: uuid.UUID | None = None,
     q: str | None = None,
+    drafts: bool = False,
     current_user: dict = Depends(get_current_user),
     svc: TaskService = Depends(_svc),
 ):
@@ -70,6 +71,7 @@ async def list_tasks(
         roots_only=roots_only and parent_task_id is None,
         assignee_id=assignee_id,
         q=q,
+        drafts=drafts,
     )
 
 

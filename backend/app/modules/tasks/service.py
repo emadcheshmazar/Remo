@@ -245,7 +245,7 @@ class TaskService:
         include_org = actor_role == UserRole.MANAGER
         org_id = await self._org_id(actor_id, actor_role)
         task = await self.repo.visible_ids(
-            task_id, viewer_ids, org_manager_id=org_id, include_org=include_org
+            task_id, viewer_ids, org_manager_id=org_id, include_org=include_org, actor_id=actor_id
         )
         if task is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found")
@@ -286,6 +286,7 @@ class TaskService:
         roots_only: bool,
         assignee_id: uuid.UUID | None,
         q: str | None,
+        drafts: bool = False,
     ) -> list[TaskRead]:
         self._reject_admin(actor_role)
         if scope == "inbox" and actor_role not in (UserRole.MANAGER, UserRole.SUPERVISOR):
@@ -332,6 +333,7 @@ class TaskService:
             roots_only=roots_only,
             assignee_id=assignee_id,
             q=q,
+            drafts=drafts,
         )
         if due == "today":
             tasks = [task for task in tasks if task.status != "cancelled"]
@@ -371,7 +373,9 @@ class TaskService:
         due = data.due_date
         if due is None and data.task_type == "urgent":
             due = tehran_today()
-        auto = bool(data.auto_approve)
+        draft = bool(data.draft)
+        # A draft's approval is decided when it is published.
+        auto = bool(data.auto_approve) and not draft
         pipeline = TaskPipeline.approved if auto else TaskPipeline.backlog
         approval = TaskApproval.approved if auto else TaskApproval.pending
         task = Task(
@@ -398,7 +402,8 @@ class TaskService:
             org_manager_id=org_id,
             source="remo",
             sync_origin="remo",
-            jira_sync_status="pending",
+            is_draft=draft,
+            jira_sync_status="draft" if draft else "pending",
             created_at=_now(),
             updated_at=_now(),
         )
@@ -407,12 +412,18 @@ class TaskService:
         await self.repo.replace_assignees(task.id, assignee_ids)
         await self.repo.replace_labels(task.id, data.label_ids)
         detail = f"{data.task_type}: {data.title}"
+        if draft:
+            detail += " (draft)"
         if needs_assignment:
             detail += " (needs assignment)"
         elif assignee_ids:
             detail += f" → {len(assignee_ids)} assignee"
         self.repo.add_event(task.id, "created", detail, actor_id)
         return task
+
+    def _assert_not_draft(self, task: Task) -> None:
+        if task.is_draft:
+            raise HTTPException(status_code=422, detail="Publish the draft first")
 
     async def _assert_parent(
         self, parent_task_id: uuid.UUID | None, actor_id: uuid.UUID, actor_role: str
@@ -437,12 +448,13 @@ class TaskService:
                 raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Members can only assign themselves")
             await self._assert_assignees(actor_id, actor_role, assignee_ids)
             # Members own their work — auto-approve into pipeline.
-            data = data.model_copy(update={"auto_approve": True})
+            data = data.model_copy(update={"auto_approve": not data.draft})
             task = await self._create_one(data, actor_id, org_id, assignee_ids, needs_assignment=False)
             await self.session.commit()
             from app.modules.jira.sync import schedule_push
 
-            await schedule_push(self.session, task.id, "push_create")
+            if not task.is_draft:
+                await schedule_push(self.session, task.id, "push_create")
             return TaskCreateResult(tasks=[await self.get_task(task.id, actor_id, actor_role)])
 
         if not assignee_ids:
@@ -451,7 +463,8 @@ class TaskService:
             await self.session.commit()
             from app.modules.jira.sync import schedule_push
 
-            await schedule_push(self.session, task.id, "push_create")
+            if not task.is_draft:
+                await schedule_push(self.session, task.id, "push_create")
             return TaskCreateResult(tasks=[await self.get_task(task.id, actor_id, actor_role)])
 
         await self._assert_assignees(actor_id, actor_role, assignee_ids)
@@ -463,8 +476,9 @@ class TaskService:
         await self.session.commit()
         from app.modules.jira.sync import schedule_push
 
-        for task_id in created_ids:
-            await schedule_push(self.session, task_id, "push_create")
+        if not data.draft:
+            for task_id in created_ids:
+                await schedule_push(self.session, task_id, "push_create")
         details = [await self.get_task(task_id, actor_id, actor_role) for task_id in created_ids]
         return TaskCreateResult(tasks=details)
 
@@ -571,6 +585,7 @@ class TaskService:
         if actor_role not in (UserRole.MANAGER, UserRole.SUPERVISOR):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Insufficient permissions")
         task = await self._require_visible(task_id, actor_id, actor_role)
+        self._assert_not_draft(task)
         if approve:
             if task.needs_assignment:
                 raise HTTPException(status_code=422, detail="Assign someone before approving")
@@ -695,6 +710,7 @@ class TaskService:
         self, task_id: uuid.UUID, new_status: str, actor_id: uuid.UUID, actor_role: str
     ) -> TaskDetail:
         task = await self._require_visible(task_id, actor_id, actor_role)
+        self._assert_not_draft(task)
         next_value = new_status.strip()
         next_status = next_value if next_value in ("todo", "in_progress", "done", "cancelled") else _canonical_status(next_value)
         spawned: Task | None = None
@@ -728,6 +744,7 @@ class TaskService:
         if actor_role not in (UserRole.MANAGER, UserRole.SUPERVISOR):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Insufficient permissions")
         task = await self._require_visible(task_id, actor_id, actor_role)
+        self._assert_not_draft(task)
         from app.modules.jira.sync import schedule_push
 
         job_type = "push_update" if task.jira_issue_key else "push_create"

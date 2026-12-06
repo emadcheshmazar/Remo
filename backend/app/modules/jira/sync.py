@@ -444,7 +444,8 @@ async def _run_detached(job_id: uuid.UUID) -> None:
 
 async def schedule_push(session: AsyncSession, task_id: uuid.UUID, job_type: str) -> None:
     task = await session.get(Task, task_id)
-    if task is None:
+    if task is None or task.is_draft:
+        # Drafts stay in the app until published.
         return
     conn = await get_connection(session)
     if conn is None:

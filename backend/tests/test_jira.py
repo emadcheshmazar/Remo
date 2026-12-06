@@ -396,3 +396,33 @@ async def test_webhook_user_map_and_pull(client, manager_token, monkeypatch):
     titles = {row["title"] for row in mine.json()}
     assert "Polled" in titles
     assert "Ignore me" not in titles
+
+
+async def test_draft_skips_jira_until_published(client, manager_token, monkeypatch):
+    monkeypatch.setenv("JIRA_SYNC_INLINE", "1")
+    _FakeJira.calls = []
+    monkeypatch.setattr("app.modules.jira.client.httpx.AsyncClient", _FakeJira)
+
+    _, sup_token, _ = await _create_and_login(client, manager_token, role="SUPERVISOR")
+    member_id, _, _ = await _create_and_login(client, sup_token, role="MEMBER")
+    saved = await client.put("/api/v1/jira/connection", json=_connection_body(), headers=_auth(manager_token))
+    assert saved.status_code == 200, saved.text
+
+    created = await client.post(
+        "/api/v1/tasks", json=_task_body(assignee_ids=[member_id], draft=True), headers=_auth(sup_token)
+    )
+    assert created.status_code == 201, created.text
+    draft = created.json()["tasks"][0]
+    edited = await client.patch(f"/api/v1/tasks/{draft['id']}", json={"title": "Still draft"}, headers=_auth(sup_token))
+    assert edited.status_code == 200, edited.text
+    assert edited.json()["jira_sync_status"] == "draft"
+    assert not any(call[0] == "POST" and call[1].endswith("/issue") for call in _FakeJira.calls)
+
+    published = await client.post(f"/api/v1/tasks/{draft['id']}/publish", headers=_auth(sup_token))
+    assert published.status_code == 200, published.text
+    body = published.json()
+    assert body["is_draft"] is False
+    assert body["jira_sync_status"] == "synced"
+    assert body["jira_issue_key"] == "RWMS-7"
+    post = next(call for call in _FakeJira.calls if call[0] == "POST" and call[1].endswith("/issue"))
+    assert post[2]["fields"]["summary"] == "Still draft"
