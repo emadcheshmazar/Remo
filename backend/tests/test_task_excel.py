@@ -102,3 +102,21 @@ def test_template_roundtrip():
     assert rows[0].problems == {}
     wb = load_workbook(BytesIO(data))
     assert wb.sheetnames == ["Tasks", "Guide"]
+
+
+def test_noisy_estimates_rejected_and_valid_kept():
+    cells = ["1.5h", "foo 2h bar", "3x2h", "1h 30m", "90"]
+    data = _xlsx(BASE, [["s", "d", "ali", "PROJ-1", c, "2026-12-20"] for c in cells])
+    rows = parse_workbook(data)
+    for r in rows[:3]:
+        assert r.estimate_minutes is None and "estimate" in r.problems
+    assert rows[3].estimate_minutes == 90 and not rows[3].problems
+    assert rows[4].estimate_minutes == 90 and not rows[4].problems
+
+
+def test_estimate_helper_rejects_non_finite():
+    from app.modules.tasks.excel import _estimate
+
+    for bad in (float("inf"), float("-inf"), float("nan")):
+        with pytest.raises(ValueError):
+            _estimate(bad)

@@ -1,5 +1,6 @@
 """Pure .xlsx parsing / template building for task import (no DB, no FastAPI)."""
 
+import math
 import re
 from dataclasses import dataclass, field
 from datetime import date, datetime
@@ -34,6 +35,7 @@ _HEADER_LOOKUP = {alias: canon for canon, aliases in _ALIASES.items() for alias 
 _TASK_TYPES = ("sprint", "urgent")
 _SPLIT_RE = re.compile(r"[,،]")
 _NUMBER_RE = re.compile(r"\d+(\.\d+)?")
+_ESTIMATE_TEXT_RE = re.compile(r"(\s*\d+\s*[wdhm])+\s*", re.IGNORECASE)
 
 
 class ExcelFormatError(ValueError):
@@ -82,12 +84,16 @@ def _estimate(value: Any) -> int | None:
     if isinstance(value, bool):
         raise ValueError
     if isinstance(value, (int, float)):
+        if not math.isfinite(value):
+            raise ValueError
         minutes = int(round(value))
     else:
         text = _text(value) or ""
         if _NUMBER_RE.fullmatch(text):
             minutes = int(round(float(text)))
         else:
+            if not _ESTIMATE_TEXT_RE.fullmatch(text):
+                raise ValueError
             minutes = jira_estimate_to_minutes(text)
             if minutes is None:
                 raise ValueError
