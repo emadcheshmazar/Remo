@@ -1,15 +1,17 @@
 import uuid
 from typing import Literal
 
-from fastapi import APIRouter, Depends, File, UploadFile
-from fastapi.responses import FileResponse
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi.responses import FileResponse, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_session
 from app.core.uploads import absolute_path
+from app.modules.tasks.excel import build_template
 from app.modules.tasks.schema import (
     ApprovalRequest,
     AttachmentRead,
+    ImportResult,
     LabelCreate,
     LabelRead,
     LabelUpdate,
@@ -25,6 +27,9 @@ from app.modules.tasks.service import TaskService
 from app.shared.dependencies import get_current_user
 
 router = APIRouter(tags=["tasks"])
+
+XLSX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+MAX_IMPORT_BYTES = 5 * 1024 * 1024
 
 
 def _svc(session: AsyncSession = Depends(get_session)) -> TaskService:
@@ -82,6 +87,30 @@ async def assignable_users(
 ):
     actor_id, role = _actor(current_user)
     return await svc.briefs(actor_id, role)
+
+
+@router.get("/tasks/import/template")
+async def import_template(current_user: dict = Depends(get_current_user)):
+    return Response(
+        content=build_template(),
+        media_type=XLSX_MEDIA_TYPE,
+        headers={"Content-Disposition": 'attachment; filename="remo-task-template.xlsx"'},
+    )
+
+
+@router.post("/tasks/import", response_model=ImportResult, status_code=201)
+async def import_tasks(
+    file: UploadFile = File(...),
+    current_user: dict = Depends(get_current_user),
+    svc: TaskService = Depends(_svc),
+):
+    actor_id, role = _actor(current_user)
+    if not (file.filename or "").lower().endswith(".xlsx"):
+        raise HTTPException(status_code=422, detail="Only .xlsx files are supported")
+    data = await file.read(MAX_IMPORT_BYTES + 1)
+    if len(data) > MAX_IMPORT_BYTES:
+        raise HTTPException(status_code=413, detail="File is larger than 5 MB")
+    return await svc.import_excel(data, actor_id, role)
 
 
 @router.post("/tasks", response_model=TaskCreateResult, status_code=201)

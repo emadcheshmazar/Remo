@@ -401,6 +401,23 @@ class TaskCreateResult(BaseModel):
     tasks: list[TaskDetail]
 
 
+class ImportSkipped(BaseModel):
+    row: int
+    reason: str
+
+
+class ImportWarning(BaseModel):
+    row: int
+    field: str
+    message: str
+
+
+class ImportResult(BaseModel):
+    created: list[TaskRead]
+    skipped: list[ImportSkipped] = Field(default_factory=list)
+    warnings: list[ImportWarning] = Field(default_factory=list)
+
+
 class UserBrief(BaseModel):
     id: uuid.UUID
     username: str
