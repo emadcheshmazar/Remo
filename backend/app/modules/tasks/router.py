@@ -170,6 +170,16 @@ async def retry_sync(
     return await svc.retry_sync(task_id, actor_id, role)
 
 
+@router.post("/tasks/{task_id}/publish", response_model=TaskDetail)
+async def publish_task(
+    task_id: uuid.UUID,
+    current_user: dict = Depends(get_current_user),
+    svc: TaskService = Depends(_svc),
+):
+    actor_id, role = _actor(current_user)
+    return await svc.publish(task_id, actor_id, role)
+
+
 @router.delete("/tasks/{task_id}", response_model=TaskDetail)
 async def cancel_task(
     task_id: uuid.UUID,

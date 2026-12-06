@@ -740,6 +740,29 @@ class TaskService:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Insufficient permissions")
         return await self.transition(task_id, "cancelled", actor_id, actor_role)
 
+    async def publish(self, task_id: uuid.UUID, actor_id: uuid.UUID, actor_role: str) -> TaskDetail:
+        task = await self._require_visible(task_id, actor_id, actor_role)
+        if task.reporter_id != actor_id:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only the author can publish")
+        if not task.is_draft:
+            raise HTTPException(status_code=422, detail="Task is not a draft")
+        task.is_draft = False
+        task.jira_sync_status = "pending"
+        if actor_role == UserRole.MEMBER:
+            # Same rule as a direct member create: members own their work.
+            task.pipeline = TaskPipeline.approved
+            task.approval_status = TaskApproval.approved
+            task.approved_by = actor_id
+            task.approved_at = _now()
+        task.updated_at = _now()
+        task.sync_origin = "remo"
+        self.repo.add_event(task.id, "published", None, actor_id)
+        await self.session.commit()
+        from app.modules.jira.sync import schedule_push
+
+        await schedule_push(self.session, task.id, "push_create")
+        return await self.get_task(task.id, actor_id, actor_role)
+
     async def retry_sync(self, task_id: uuid.UUID, actor_id: uuid.UUID, actor_role: str) -> TaskDetail:
         if actor_role not in (UserRole.MANAGER, UserRole.SUPERVISOR):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Insufficient permissions")
