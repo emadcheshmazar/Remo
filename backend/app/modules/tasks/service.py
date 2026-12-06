@@ -207,6 +207,8 @@ class TaskService:
                 jira_issue_key=task.jira_issue_key,
                 jira_sync_status=task.jira_sync_status,
                 is_draft=bool(task.is_draft),
+                epic_key=task.epic_key,
+                import_source=task.import_source,
                 jira_sync_error=task.jira_sync_error,
                 jira_url=task.jira_url,
                 jira_status_id=task.jira_status_id,
@@ -403,6 +405,7 @@ class TaskService:
             source="remo",
             sync_origin="remo",
             is_draft=draft,
+            epic_key=data.epic_key,
             jira_sync_status="draft" if draft else "pending",
             created_at=_now(),
             updated_at=_now(),
@@ -554,6 +557,9 @@ class TaskService:
         if data.recurrence_until is not None and data.recurrence_until != task.recurrence_until:
             changes.append(f"recurrence until: {task.recurrence_until} → {data.recurrence_until}")
             task.recurrence_until = data.recurrence_until
+        if "epic_key" in data.model_fields_set and data.epic_key != task.epic_key:
+            changes.append(f"epic: {task.epic_key} → {data.epic_key}")
+            task.epic_key = data.epic_key
         if data.repo_name is not None:
             new_repo = data.repo_name.strip() or None
             if new_repo != task.repo_name:

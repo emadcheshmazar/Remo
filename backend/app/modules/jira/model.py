@@ -33,6 +33,7 @@ class JiraConnection(SQLModel, table=True):
         sa_column=sa.Column(sa.String(100), nullable=False, server_default="Task"),
     )
     board_id: int | None = Field(default=None, sa_column=sa.Column(sa.Integer(), nullable=True))
+    epic_link_field_id: str | None = Field(default=None, sa_column=sa.Column(sa.String(64), nullable=True))
     board_name: str | None = Field(default=None, sa_column=sa.Column(sa.String(200), nullable=True))
     board_columns: list[dict] = Field(
         default_factory=list,

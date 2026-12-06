@@ -66,6 +66,8 @@ class Task(SQLModel, table=True):
         sa_column=sa.Column(sa.Boolean(), nullable=False, server_default=sa.text("false"), index=True),
     )
     recurrence_until: Date | None = Field(default=None, sa_column=sa.Column(sa.Date(), nullable=True))
+    epic_key: str | None = Field(default=None, sa_column=sa.Column(sa.String(64), nullable=True))
+    import_source: str | None = Field(default=None, sa_column=sa.Column(sa.String(16), nullable=True))
     status: str = Field(
         default="todo",
         sa_column=sa.Column(sa.String(64), nullable=False, server_default="todo"),
