@@ -256,12 +256,14 @@ class TaskRepository:
         )
         return result.scalar_one_or_none()
 
-    async def children_for(self, parent_ids: list[uuid.UUID]) -> list[Task]:
+    async def children_for(
+        self, parent_ids: list[uuid.UUID], *, viewer_id: uuid.UUID | None = None
+    ) -> list[Task]:
         if not parent_ids:
             return []
-        result = await self.session.execute(
-            select(Task)
-            .where(Task.parent_task_id.in_(parent_ids))
-            .order_by(Task.created_at.asc())
-        )
+        stmt = select(Task).where(Task.parent_task_id.in_(parent_ids))
+        if viewer_id is not None:
+            # Other people's drafts stay hidden in the children list.
+            stmt = stmt.where(or_(Task.is_draft.is_(False), Task.reporter_id == viewer_id))
+        result = await self.session.execute(stmt.order_by(Task.created_at.asc()))
         return list(result.scalars().all())

@@ -141,7 +141,7 @@ class TaskService:
         for row in await self.repo.attachments_for(ids):
             attachments_by_task[row.task_id].append(self._to_attachment(row))
         children_by_parent: dict[uuid.UUID, list[TaskChildBrief]] = {task_id: [] for task_id in ids}
-        for child in await self.repo.children_for(ids):
+        for child in await self.repo.children_for(ids, viewer_id=actor_id):
             children_by_parent.setdefault(child.parent_task_id, []).append(  # type: ignore[arg-type]
                 TaskChildBrief(
                     id=child.id,
@@ -374,8 +374,8 @@ class TaskService:
         if due is None and data.task_type == "urgent":
             due = tehran_today()
         draft = bool(data.draft)
-        # A draft's approval is decided when it is published.
-        auto = bool(data.auto_approve) and not draft
+        # Approval intent is kept on the draft; it is private until published.
+        auto = bool(data.auto_approve)
         pipeline = TaskPipeline.approved if auto else TaskPipeline.backlog
         approval = TaskApproval.approved if auto else TaskApproval.pending
         task = Task(
@@ -431,6 +431,8 @@ class TaskService:
         if parent_task_id is None:
             return
         parent = await self._require_visible(parent_task_id, actor_id, actor_role)
+        if parent.is_draft:
+            raise HTTPException(status_code=422, detail="Publish the draft first")
         if parent.parent_task_id is not None:
             raise HTTPException(status_code=422, detail="Subtasks cannot have their own subtasks")
 
@@ -448,7 +450,7 @@ class TaskService:
                 raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Members can only assign themselves")
             await self._assert_assignees(actor_id, actor_role, assignee_ids)
             # Members own their work — auto-approve into pipeline.
-            data = data.model_copy(update={"auto_approve": not data.draft})
+            data = data.model_copy(update={"auto_approve": True})
             task = await self._create_one(data, actor_id, org_id, assignee_ids, needs_assignment=False)
             await self.session.commit()
             from app.modules.jira.sync import schedule_push
@@ -710,8 +712,10 @@ class TaskService:
         self, task_id: uuid.UUID, new_status: str, actor_id: uuid.UUID, actor_role: str
     ) -> TaskDetail:
         task = await self._require_visible(task_id, actor_id, actor_role)
-        self._assert_not_draft(task)
         next_value = new_status.strip()
+        if next_value != "cancelled":
+            # A draft can only be discarded; work on it starts after publishing.
+            self._assert_not_draft(task)
         next_status = next_value if next_value in ("todo", "in_progress", "done", "cancelled") else _canonical_status(next_value)
         spawned: Task | None = None
         if task.status != next_status or task.board_column != next_value:
@@ -748,12 +752,6 @@ class TaskService:
             raise HTTPException(status_code=422, detail="Task is not a draft")
         task.is_draft = False
         task.jira_sync_status = "pending"
-        if actor_role == UserRole.MEMBER:
-            # Same rule as a direct member create: members own their work.
-            task.pipeline = TaskPipeline.approved
-            task.approval_status = TaskApproval.approved
-            task.approved_by = actor_id
-            task.approved_at = _now()
         task.updated_at = _now()
         task.sync_origin = "remo"
         self.repo.add_event(task.id, "published", None, actor_id)

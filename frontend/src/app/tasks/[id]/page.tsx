@@ -319,7 +319,7 @@ export default function TaskDetailPage() {
                   {t('task_revoke_approval')}
                 </button>
               )}
-              {data.can_edit && !data.parent_task_id && (
+              {data.can_edit && !data.is_draft && !data.parent_task_id && (
                 <button onClick={() => setSubtaskOpen(true)} className="remo-btn-secondary w-full">
                   {t('task_add_subtask')}
                 </button>
@@ -334,7 +334,7 @@ export default function TaskDetailPage() {
                   {t('task_retry_sync')}
                 </button>
               )}
-              {data.can_cancel && !data.is_draft && data.status !== 'cancelled' && (
+              {data.can_cancel && data.status !== 'cancelled' && (
                 <button onClick={() => cancel.mutate()} className="remo-btn-ghost w-full text-heat-600">
                   {t('task_cancel_task')}
                 </button>
