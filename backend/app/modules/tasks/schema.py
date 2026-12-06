@@ -66,6 +66,8 @@ class TaskCreate(BaseModel):
     repo_name: str | None = None
     # If true, skip backlog gate (manager/supervisor creating ready work).
     auto_approve: bool = False
+    # If true, keep the task as an author-private draft (no Jira push until published).
+    draft: bool = False
     # Empty list = needs supervisor/manager assignment (inbox).
     # Multiple ids = one task per person (meeting rule).
     assignee_ids: list[uuid.UUID] = Field(default_factory=list)
@@ -344,6 +346,7 @@ class TaskRead(BaseModel):
     source: str
     jira_issue_key: str | None = None
     jira_sync_status: str
+    is_draft: bool = False
     jira_sync_error: str | None = None
     jira_url: str | None = None
     jira_status_id: str | None = None

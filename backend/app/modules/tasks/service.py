@@ -206,6 +206,7 @@ class TaskService:
                 source=task.source,
                 jira_issue_key=task.jira_issue_key,
                 jira_sync_status=task.jira_sync_status,
+                is_draft=bool(task.is_draft),
                 jira_sync_error=task.jira_sync_error,
                 jira_url=task.jira_url,
                 jira_status_id=task.jira_status_id,
