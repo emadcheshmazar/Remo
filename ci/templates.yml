@@ -1,0 +1,19 @@
+# Shared hidden jobs / anchors for included CI configs
+
+.backend-pip-cache:
+  cache:
+    key: pip-$CI_COMMIT_REF_SLUG
+    paths: [.cache/pip]
+  variables:
+    PIP_CACHE_DIR: "$CI_PROJECT_DIR/.cache/pip"
+    # Inherited from root, repeated so extends-merge keeps Nexus settings
+    PIP_INDEX_URL: https://nexus.dariasystem.ir/repository/pypi-group/simple
+    PIP_TRUSTED_HOST: nexus.dariasystem.ir
+
+.frontend-npm-cache:
+  cache:
+    key: npm-$CI_COMMIT_REF_SLUG
+    paths: [frontend/.npm]
+  variables:
+    npm_config_cache: "$CI_PROJECT_DIR/frontend/.npm"
+    # Optional: set BUILD_NPM_REGISTRY / npm_config_registry in GitLab if Hub npm is blocked

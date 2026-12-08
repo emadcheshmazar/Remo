@@ -1,0 +1,18 @@
+title = "RWMS gitleaks"
+
+[allowlist]
+description = "Test fixtures and documentation placeholders"
+paths = [
+  '''(.*?)(test|tests|fixtures|_test\.py)''',
+  '''(.*?)(\.md)$''',
+  '''^\.env\.example$''',
+  '''^backend/\.env\.example$''',
+  '''^frontend/\.env\.example$''',
+  '''^deploy/production\.env$''',
+  '''^deploy/development\.env$''',
+]
+regexes = [
+  '''changeme_in_production''',
+  '''ci-dummy''',
+  '''ci-test-secret''',
+]

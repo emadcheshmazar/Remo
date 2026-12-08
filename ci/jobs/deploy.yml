@@ -1,0 +1,126 @@
+# SSH deploy — development (develop) + production (master / semver tags)
+#
+# GitLab Variables (DEPLOY_HOST, DEPLOY_PATH, …) should use Environment scope:
+#   development → develop server
+#   production  → production server
+# Same key names; different values per environment.
+
+.deploy-ssh:
+  image: $ALPINE_IMAGE
+  interruptible: false
+  before_script:
+    - |
+      : "${DEPLOY_HOST:?}" "${DEPLOY_PATH:?}" "${DEPLOY_USER:?}" \
+        "${DEPLOY_SSH_KEY:?}" "${DEPLOY_KNOWN_HOSTS:?}" "${REGISTRY_PASS:?}"
+    - apk add --no-cache openssh-client tar bash
+    - install -m 700 -d ~/.ssh
+    - cp "$DEPLOY_SSH_KEY" ~/.ssh/id_deploy && chmod 600 ~/.ssh/id_deploy
+    - cp "$DEPLOY_KNOWN_HOSTS" ~/.ssh/known_hosts
+    - export SSH="ssh -i $HOME/.ssh/id_deploy -p ${DEPLOY_PORT:-22} -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$HOME/.ssh/known_hosts $DEPLOY_USER@$DEPLOY_HOST"
+  script:
+    - TAG="${CI_COMMIT_TAG:-sha-$CI_COMMIT_SHORT_SHA}"
+    - echo "deploying tag=$TAG target=$DEPLOY_TARGET → $DEPLOY_USER@$DEPLOY_HOST:$DEPLOY_PATH"
+    # 1) Sync deploy artifacts (compose/ deploy/ ops/ only — not local docker-compose.yml)
+    - tar czf - compose deploy ops .env.example | $SSH "mkdir -p '$DEPLOY_PATH' && tar xzf - -C '$DEPLOY_PATH'"
+    - $SSH "chmod +x '$DEPLOY_PATH'/ops/deploy.sh '$DEPLOY_PATH'/ops/ssh-gate.sh '$DEPLOY_PATH'/ops/scripts/healthcheck.sh '$DEPLOY_PATH'/ops/scripts/backup-db.sh"
+    # 2) Build/refresh .env — secrets via stdin
+    - |
+      printf '%s\n' \
+        "SECRET_KEY=${SECRET_KEY:-}" \
+        "POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-}" \
+        "ADMIN_PASSWORD=${ADMIN_PASSWORD:-}" \
+        "CI_REGISTRY=${CI_REGISTRY}" \
+        "REGISTRY_NAMESPACE=${REGISTRY_NAMESPACE}" \
+        "REGISTRY_USER=${REGISTRY_USER}" \
+        "PROJECT_NAME=${PROJECT_NAME}" \
+        | $SSH "cd '$DEPLOY_PATH' && DEPLOY_TARGET='$DEPLOY_TARGET' ./ops/deploy.sh env"
+    # 3) Registry login on server
+    - printf '%s' "$REGISTRY_PASS" | $SSH "docker login -u '$REGISTRY_USER' --password-stdin '$CI_REGISTRY'"
+    # 4) Deploy; always logout
+    - $SSH "cd '$DEPLOY_PATH' && DEPLOY_TARGET='$DEPLOY_TARGET' ./ops/deploy.sh update '$TAG'; rc=\$?; docker logout '$CI_REGISTRY' >/dev/null 2>&1; exit \$rc"
+
+.deploy-rollback-ssh:
+  image: $ALPINE_IMAGE
+  interruptible: false
+  when: manual
+  allow_failure: true
+  needs: []
+  before_script:
+    - |
+      : "${DEPLOY_HOST:?}" "${DEPLOY_PATH:?}" "${DEPLOY_USER:?}" \
+        "${DEPLOY_SSH_KEY:?}" "${DEPLOY_KNOWN_HOSTS:?}"
+    - apk add --no-cache openssh-client bash
+    - install -m 700 -d ~/.ssh
+    - cp "$DEPLOY_SSH_KEY" ~/.ssh/id_deploy && chmod 600 ~/.ssh/id_deploy
+    - cp "$DEPLOY_KNOWN_HOSTS" ~/.ssh/known_hosts
+    - export SSH="ssh -i $HOME/.ssh/id_deploy -p ${DEPLOY_PORT:-22} -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$HOME/.ssh/known_hosts $DEPLOY_USER@$DEPLOY_HOST"
+  script:
+    - $SSH "cd '$DEPLOY_PATH' && DEPLOY_TARGET='$DEPLOY_TARGET' ./ops/deploy.sh rollback"
+
+# ---------- development (branch: develop) ----------
+
+deploy:development:
+  extends: .deploy-ssh
+  stage: deploy
+  needs: [build:images]
+  resource_group: development
+  environment:
+    name: development
+  variables:
+    DEPLOY_TARGET: development
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "develop" && $DEPLOY_AUTO == "true"'
+    - if: '$CI_COMMIT_BRANCH == "develop"'
+      when: manual
+      allow_failure: true
+
+rollback:development:
+  extends: .deploy-rollback-ssh
+  stage: deploy
+  resource_group: development
+  environment:
+    name: development
+    action: stop
+  variables:
+    DEPLOY_TARGET: development
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "develop"'
+      when: manual
+      allow_failure: true
+
+# ---------- production (branch: master / semver tags) ----------
+
+deploy:production:
+  extends: .deploy-ssh
+  stage: deploy
+  needs: [build:images]
+  resource_group: production
+  environment:
+    name: production
+  variables:
+    DEPLOY_TARGET: production
+  rules:
+    - if: '$CI_COMMIT_TAG =~ /^[0-9]+\.[0-9]+\.[0-9]+$/ && $DEPLOY_AUTO == "true"'
+    - if: '$CI_COMMIT_TAG =~ /^[0-9]+\.[0-9]+\.[0-9]+$/'
+      when: manual
+      allow_failure: true
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+      when: manual
+      allow_failure: true
+
+rollback:production:
+  extends: .deploy-rollback-ssh
+  stage: deploy
+  resource_group: production
+  environment:
+    name: production
+    action: stop
+  variables:
+    DEPLOY_TARGET: production
+  rules:
+    - if: '$CI_COMMIT_TAG =~ /^[0-9]+\.[0-9]+\.[0-9]+$/'
+      when: manual
+      allow_failure: true
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+      when: manual
+      allow_failure: true
