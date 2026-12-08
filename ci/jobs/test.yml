@@ -16,6 +16,7 @@ backend:test:
     PIP_INDEX_URL: https://nexus.dariasystem.ir/repository/pypi-group/simple
     PIP_TRUSTED_HOST: nexus.dariasystem.ir
   before_script:
+    - export DEBIAN_FRONTEND=noninteractive
     - apt-get update -qq && apt-get install -y -qq postgresql-client >/dev/null
     - chmod +x ci/scripts/wait-for-postgres.sh
     - ./ci/scripts/wait-for-postgres.sh postgres 5432 rwms 60

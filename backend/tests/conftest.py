@@ -95,9 +95,11 @@ def db_schema():
     if drop_result.returncode != 0:
         pytest.fail(f"Schema reset failed:\n{drop_result.stderr}")
 
+    # Resolve backend root whether running in Docker (/app) or CI (/builds/.../backend)
+    backend_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
     migrate = subprocess.run(
         ["alembic", "upgrade", "head"],
-        capture_output=True, text=True, env=env, cwd="/app",
+        capture_output=True, text=True, env=env, cwd=backend_root,
     )
     if migrate.returncode != 0:
         pytest.fail(f"alembic upgrade head failed:\n{migrate.stderr}")

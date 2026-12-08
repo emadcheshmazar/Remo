@@ -2,8 +2,8 @@
 #
 # Stages (4): check → test → build → deploy
 #   MR / feature → check + test
-#   develop      → + build + manual deploy:development
-#   master/tag   → + build + manual deploy:production
+#   develop      → + build + auto deploy:development
+#   master/tag   → + build + auto deploy:production
 #
 # Images: $CI_REGISTRY/bi/rwms-{backend,frontend}[-base]:<tag>
 
