@@ -39,7 +39,10 @@ require_cmd() {
 }
 
 compose() {
-  docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" "$@"
+  # Compose prefers shell env over --env-file. Clear image keys so .env wins
+  # after set_image_tag updates the file (avoids stale BACKEND_IMAGE from load_dotenv).
+  env -u BACKEND_IMAGE -u FRONTEND_IMAGE -u IMAGE_TAG \
+    docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" "$@"
 }
 
 load_dotenv() {

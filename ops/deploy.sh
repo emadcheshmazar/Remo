@@ -108,7 +108,7 @@ set_image_tag() {
   local tag="$1"
   [[ -n "$tag" ]] || die "image tag required"
   load_dotenv "$ENV_FILE"
-  local ns registry project
+  local ns registry project backend_image frontend_image
   registry="${CI_REGISTRY:-${REGISTRY_HOST:-}}"
   ns="${REGISTRY_NAMESPACE:-}"
   project="${PROJECT_NAME:-rwms}"
@@ -117,12 +117,24 @@ set_image_tag() {
     die "CI_REGISTRY (or REGISTRY_HOST) and REGISTRY_NAMESPACE must be set in .env"
   fi
 
+  backend_image="${registry}/${ns}/${project}-backend:${tag}"
+  frontend_image="${registry}/${ns}/${project}-frontend:${tag}"
+
   upsert_env "$ENV_FILE" "IMAGE_TAG" "$tag"
-  upsert_env "$ENV_FILE" "BACKEND_IMAGE" "${registry}/${ns}/${project}-backend:${tag}"
-  upsert_env "$ENV_FILE" "FRONTEND_IMAGE" "${registry}/${ns}/${project}-frontend:${tag}"
+  upsert_env "$ENV_FILE" "BACKEND_IMAGE" "$backend_image"
+  upsert_env "$ENV_FILE" "FRONTEND_IMAGE" "$frontend_image"
   upsert_env "$ENV_FILE" "CI_REGISTRY" "$registry"
   upsert_env "$ENV_FILE" "REGISTRY_NAMESPACE" "$ns"
   upsert_env "$ENV_FILE" "PROJECT_NAME" "$project"
+
+  # Keep shell in sync (compose otherwise keeps stale exported values)
+  export IMAGE_TAG="$tag"
+  export BACKEND_IMAGE="$backend_image"
+  export FRONTEND_IMAGE="$frontend_image"
+  export CI_REGISTRY="$registry"
+  export REGISTRY_NAMESPACE="$ns"
+  export PROJECT_NAME="$project"
+  log "images → backend=$BACKEND_IMAGE frontend=$FRONTEND_IMAGE"
 }
 
 remember_tag() {
@@ -146,6 +158,10 @@ cmd_update() {
 
   log "update → tag=${tag} (previous=${previous:-none})"
   set_image_tag "$tag"
+
+  if ! docker info >/dev/null 2>&1; then
+    die "cannot access docker.sock as $(id -un). On the server run: sudo usermod -aG docker $(id -un) && then re-login / retry deploy"
+  fi
 
   # Best-effort DB backup before pull/restart
   if compose ps --status running db >/dev/null 2>&1; then
