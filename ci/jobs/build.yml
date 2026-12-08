@@ -20,6 +20,8 @@ build:images:
   image: $DOCKER_IMAGE
   interruptible: false
   timeout: 45m
+  variables:
+    DOCKER_API_VERSION: "1.43"
   before_script:
     # Login: user bi / REGISTRY_PASS → $CI_REGISTRY (registry.dariasystem.com)
     - |

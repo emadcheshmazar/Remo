@@ -9,6 +9,8 @@ variables:
   REGISTRY_NAMESPACE: bi
   PROJECT_NAME: rwms
   DOCKER_IMAGE: registry.dariasystem.com/daria/docker
+  # daria/docker CLI is newer than shared runner daemon (max API 1.43)
+  DOCKER_API_VERSION: "1.43"
 
   # Job images (override if Hub is blocked)
   PYTHON_IMAGE: python:3.12-slim
