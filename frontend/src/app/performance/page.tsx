@@ -10,7 +10,7 @@ import { etsPeriodIsoRange, etsPeriodOf, isoToJalali, JALALI_MONTHS, todayJalali
 import { ROLE_TEXT_COLOR } from '@/utils/roleColors'
 import { useT } from '@/hooks/useT'
 import { useLocaleStore } from '@/store/locale.store'
-import type { ApprovalStatus, DayEntry, DayType, User } from '@/types'
+import type { ApprovalStatus, DayEntry, DayType } from '@/types'
 
 // Half-hour options in minutes: 30, 60, 90, ..., 600 (0.5h to 10h)
 const HALF_HOUR_OPTIONS = Array.from({ length: 20 }, (_, i) => (i + 1) * 30)
@@ -60,14 +60,14 @@ export default function PerformancePage() {
   // getCalendarUsers() returns the whole org (for remote/leave visibility),
   // but opening someone's day-by-day detail here is narrower: MANAGER can
   // open anyone's, SUPERVISOR only their own + their direct reports'.
-  function canViewDetail(u: User): boolean {
-    if (!me) return false
-    if (me.role === 'MANAGER') return true
-    if (me.role === 'SUPERVISOR') return u.id === me.id || u.supervisor_id === me.id
-    return false
-  }
-
-  const selectableUsers = useMemo(() => (users ?? []).filter(canViewDetail), [users, me])
+  const selectableUsers = useMemo(() => {
+    if (!me) return []
+    return (users ?? []).filter((u) => {
+      if (me.role === 'MANAGER') return true
+      if (me.role === 'SUPERVISOR') return u.id === me.id || u.supervisor_id === me.id
+      return false
+    })
+  }, [users, me])
 
   // ETS year: period Farvardin (24 Esfand prev → 23 Farvardin) through Esfand
   const yearStart = etsPeriodIsoRange(jYear, 1)[0]

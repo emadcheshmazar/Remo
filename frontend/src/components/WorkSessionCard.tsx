@@ -35,7 +35,7 @@ export function WorkSessionCard() {
     if (!statusUpdatedAt) return
     qc.invalidateQueries({ queryKey: ['work-summary'] })
     qc.invalidateQueries({ queryKey: ['timeline-today'] })
-  }, [statusUpdatedAt])
+  }, [statusUpdatedAt, qc])
 
   const { data: summary, isLoading } = useQuery({
     queryKey: ['work-summary'],
@@ -50,7 +50,7 @@ export function WorkSessionCard() {
     tick()
     const id = setInterval(tick, 1000)
     return () => clearInterval(id)
-  }, [summary?.is_active, summary?.session?.started_at])
+  }, [summary?.is_active, summary?.session])
 
   const startMutation = useMutation({
     mutationFn: () => workService.start(),

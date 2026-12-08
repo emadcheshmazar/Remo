@@ -1,6 +1,7 @@
 import api from './api'
 import type {
   BulkDiscardResult,
+  BulkError,
   BulkPublishResult,
   BulkUpdateResult,
   ImportResult,
@@ -13,6 +14,8 @@ import type {
   TaskType,
   UserBrief,
 } from '@/types'
+
+export type { BulkError }
 
 export interface TaskListParams {
   scope?: 'mine' | 'team' | 'inbox'

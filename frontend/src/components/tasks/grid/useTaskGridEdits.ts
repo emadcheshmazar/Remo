@@ -120,6 +120,23 @@ export function useTaskGridEdits(tasks: TaskItem[]) {
     })
   }, [])
 
+  /** Drop only the fields that just saved, so newer edits on the same row stay. */
+  const settle = useCallback((items: BulkUpdateItem[]) => {
+    setEdits((prev) => {
+      const copy = { ...prev }
+      for (const item of items) {
+        const { id, ...fields } = item
+        const row = copy[id]
+        if (!row) continue
+        const next = { ...row } as Record<string, unknown>
+        for (const key of Object.keys(fields)) delete next[key]
+        if (Object.keys(next).length === 0) delete copy[id]
+        else copy[id] = next as Partial<TaskWriteBody>
+      }
+      return copy
+    })
+  }, [])
+
   const toItems = useCallback(
     (taskIds?: string[]): BulkUpdateItem[] => {
       const ids = taskIds ? taskIds.filter((id) => id in edits) : Object.keys(edits)
@@ -128,7 +145,7 @@ export function useTaskGridEdits(tasks: TaskItem[]) {
     [edits],
   )
 
-  return { edits, setCell, valueOf, isDirty, dirtyCount, clear, toItems }
+  return { edits, setCell, valueOf, isDirty, dirtyCount, clear, settle, toItems }
 }
 
 export type TaskGridEdits = ReturnType<typeof useTaskGridEdits>
