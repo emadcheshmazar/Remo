@@ -8,7 +8,7 @@ async def test_get_my_status_default(client, member_token):
     assert r.json() is None
 
 
-async def test_update_status(client, member_token):
+async def test_clearing_tag_means_available(client, member_token):
     # tag=null / omitted → AVAILABLE
     r = await client.patch("/api/v1/status/me", json={"tag": None}, headers=_auth(member_token))
     assert r.status_code == 200
