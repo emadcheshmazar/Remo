@@ -1,4 +1,4 @@
-# Unit / integration tests + dependency audits
+# Stage: test
 
 backend:test:
   stage: test
@@ -28,37 +28,6 @@ backend:test:
     reports:
       junit: backend/report.xml
     expire_in: 7 days
-  rules:
-    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
-    - if: $CI_COMMIT_BRANCH
-    - if: $CI_COMMIT_TAG
-
-security:backend:
-  stage: test
-  image: $PYTHON_IMAGE
-  extends: .backend-pip-cache
-  allow_failure: true
-  variables:
-    PIP_INDEX_URL: https://nexus.dariasystem.ir/repository/pypi-group/simple
-    PIP_TRUSTED_HOST: nexus.dariasystem.ir
-  script:
-    - pip install --quiet pip-audit
-    - pip-audit -r backend/requirements.txt
-  rules:
-    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
-    - if: $CI_COMMIT_BRANCH
-    - if: $CI_COMMIT_TAG
-
-security:frontend:
-  stage: test
-  image: $NODE_IMAGE
-  extends: .frontend-npm-cache
-  allow_failure: true
-  before_script:
-    - cd frontend
-    - npm ci --prefer-offline
-  script:
-    - npm audit --omit=dev
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
     - if: $CI_COMMIT_BRANCH

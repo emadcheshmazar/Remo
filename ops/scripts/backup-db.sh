@@ -28,9 +28,10 @@ compose exec -T db rm -f "$container_path"
 [[ -s "$host_path" ]] || die "backup file is empty: ${host_path}"
 ok "backup saved: ${host_path} ($(wc -c < "$host_path") bytes)"
 
-# Retention
-mapfile -t old < <(ls -1t "$BACKUP_DIR"/rwms_*.dump 2>/dev/null | tail -n +"$((keep_last + 1))" || true)
-if [[ "${#old[@]}" -gt 0 ]]; then
+# Retention — keep newest $keep_last dumps
+mapfile -t all_dumps < <(find "$BACKUP_DIR" -maxdepth 1 -type f -name 'rwms_*.dump' -printf '%T@ %p\n' 2>/dev/null | sort -nr | awk '{print $2}')
+if [[ "${#all_dumps[@]}" -gt "$keep_last" ]]; then
+  old=("${all_dumps[@]:$keep_last}")
   rm -f "${old[@]}"
   log "pruned ${#old[@]} old backup(s); keeping last ${keep_last}"
 fi

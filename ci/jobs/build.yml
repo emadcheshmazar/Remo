@@ -38,6 +38,23 @@ build:images:
   script:
     - |
       set -eu
+      # Validate compose files before build
+      cat > /tmp/compose.env <<'EOF'
+      POSTGRES_USER=rwms
+      POSTGRES_PASSWORD=ci-dummy
+      POSTGRES_DB=rwms
+      SECRET_KEY=ci-dummy-secret
+      CORS_ORIGINS=http://localhost:3210
+      NEXT_PUBLIC_API_URL=http://localhost:8080
+      BACKEND_PORT=8080
+      FRONTEND_PORT=3210
+      BACKEND_IMAGE=rwms-backend:ci
+      FRONTEND_IMAGE=rwms-frontend:ci
+      IMAGE_TAG=ci
+      EOF
+      docker compose -f compose/app.yml --env-file /tmp/compose.env config -q
+    - |
+      set -eu
       P="$CI_REGISTRY/$REGISTRY_NAMESPACE/$PROJECT_NAME"
       TAG="${CI_COMMIT_TAG:-sha-$CI_COMMIT_SHORT_SHA}"
       API_URL="${NEXT_PUBLIC_API_URL:-http://localhost:8080}"

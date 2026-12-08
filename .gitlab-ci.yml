@@ -1,14 +1,11 @@
 # RWMS — GitLab CI/CD (Daria internal registry + Nexus)
-# MR / feature  → check + test
-# develop       → check + test + build + manual deploy:development
-# master        → check + test + build + manual deploy:production
-# semver tag    → check + test + build + manual/auto deploy:production
 #
-# Images:
-#   $CI_REGISTRY/bi/rwms-backend:<tag>
-#   $CI_REGISTRY/bi/rwms-frontend:<tag>
-#   $CI_REGISTRY/bi/rwms-backend-base:<hash12>
-#   $CI_REGISTRY/bi/rwms-frontend-base:<hash12>
+# Stages (4): check → test → build → deploy
+#   MR / feature → check + test
+#   develop      → + build + manual deploy:development
+#   master/tag   → + build + manual deploy:production
+#
+# Images: $CI_REGISTRY/bi/rwms-{backend,frontend}[-base]:<tag>
 
 workflow:
   rules:
@@ -19,36 +16,24 @@ workflow:
     - if: $CI_COMMIT_TAG
 
 stages:
-  - .pre
   - check
   - test
   - build
   - deploy
-  - .post
 
 variables:
-  # Override secrets in GitLab CI/CD Variables — never commit them.
-  # DEPLOY_HOST / DEPLOY_PATH are intentionally NOT set here.
   RUNNER_TAG: shared_50_100
-
-  # Internal registry (registry.dariasystem.com) — password ONLY in GitLab Variable REGISTRY_PASS
   REGISTRY_USER: bi
   REGISTRY_NAMESPACE: bi
   PROJECT_NAME: rwms
   DOCKER_IMAGE: registry.dariasystem.com/daria/docker
-
-  # Job runner images — prefer internal mirrors via CI variables if Hub is blocked:
-  #   BUILD_PYTHON_IMAGE / BUILD_NODE_IMAGE / PYTHON_IMAGE / NODE_IMAGE / ALPINE_IMAGE
   PYTHON_IMAGE: python:3.12-slim
   NODE_IMAGE: node:20-bookworm
   ALPINE_IMAGE: alpine:3.20
-
-  # Nexus (runner has no public pypi.org)
   PIP_INDEX_URL: https://nexus.dariasystem.ir/repository/pypi-group/simple
   PIP_TRUSTED_HOST: nexus.dariasystem.ir
   BUILD_PIP_INDEX_URL: https://nexus.dariasystem.ir/repository/pypi-group/simple
   BUILD_PIP_TRUSTED_HOST: nexus.dariasystem.ir
-
   DEPLOY_PORT: "22"
   FF_NETWORK_PER_BUILD: "true"
 
@@ -64,57 +49,8 @@ include:
   - local: ci/jobs/build.yml
   - local: ci/jobs/deploy.yml
 
-# ---------- shared docker login (internal registry) ----------
 .docker_login:
   before_script:
     - |
       : "${REGISTRY_PASS:?REGISTRY_PASS is required}"
       echo "$REGISTRY_PASS" | docker login -u "$REGISTRY_USER" --password-stdin "$CI_REGISTRY"
-
-# ---------- lifecycle notifications (optional) ----------
-.notify-rules:
-  rules:
-    - if: $NOTIFY_WEBHOOK
-      when: on_success
-    - when: never
-
-pipeline:start:
-  stage: .pre
-  image: $ALPINE_IMAGE
-  script:
-    - echo "pipeline=$CI_PIPELINE_ID source=$CI_PIPELINE_SOURCE ref=$CI_COMMIT_REF_NAME registry=$CI_REGISTRY"
-  rules:
-    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
-    - if: $CI_COMMIT_BRANCH
-    - if: $CI_COMMIT_TAG
-
-pipeline:success:
-  stage: .post
-  image: $ALPINE_IMAGE
-  extends: .notify-rules
-  script:
-    - |
-      if [ -n "${NOTIFY_WEBHOOK:-}" ]; then
-        wget -qO- --header='Content-Type: application/json' \
-          --post-data="{\"text\":\"OK $CI_PROJECT_PATH $CI_COMMIT_REF_NAME ($CI_PIPELINE_ID)\"}" \
-          "$NOTIFY_WEBHOOK" || true
-      fi
-  when: on_success
-
-pipeline:failure:
-  stage: .post
-  image: $ALPINE_IMAGE
-  script:
-    - |
-      if [ -n "${NOTIFY_WEBHOOK:-}" ]; then
-        wget -qO- --header='Content-Type: application/json' \
-          --post-data="{\"text\":\"FAIL $CI_PROJECT_PATH $CI_COMMIT_REF_NAME ($CI_PIPELINE_ID)\"}" \
-          "$NOTIFY_WEBHOOK" || true
-      else
-        echo "NOTIFY_WEBHOOK unset — skip"
-      fi
-  when: on_failure
-  rules:
-    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
-    - if: $CI_COMMIT_BRANCH
-    - if: $CI_COMMIT_TAG

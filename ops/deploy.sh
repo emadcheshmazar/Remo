@@ -183,7 +183,11 @@ cmd_status() {
     echo "previous_tag=$(cat "$PREV_TAG_FILE")"
   fi
   echo "health_url=$(resolve_health_url)"
-  curl -fsS --max-time 5 "$(resolve_health_url)" && echo || warn "health endpoint not OK"
+  if curl -fsS --max-time 5 "$(resolve_health_url)"; then
+    echo
+  else
+    warn "health endpoint not OK"
+  fi
 }
 
 cmd_verify() {
