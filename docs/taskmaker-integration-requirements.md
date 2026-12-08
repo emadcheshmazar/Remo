@@ -1,6 +1,7 @@
 # TaskMaker ↔ Remo: integration review and required changes
 
-**Audience:** TaskMaker (AI) team.
+**Audience:** TaskMaker (AI) team.  
+**Ops / server handoff (Persian checklist):** [`docs/side-ai-ops-handoff.md`](./side-ai-ops-handoff.md) — Docker network `remo-ai`, resources, auth, deploy checklist.
 **Input reviewed:** `BACKEND_INTEGRATION.md` (TaskMaker, MediaTaskDraft 1.0), `voice-to-task-ai.md`, and the Remo voice-to-task flow as built.
 **Status:** the data contract and stream model match Remo's needs. Four items must change before go-live, and three backward-compatible additions are requested. The rest of this document gives the exact behavior and the acceptance tests for each.
 

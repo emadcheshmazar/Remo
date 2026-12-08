@@ -31,6 +31,10 @@ services:
       ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
       WEB_CONCURRENCY: ${WEB_CONCURRENCY:-2}
+      # Side AI (TaskMaker) — set VOICE_AI_PROVIDER=http once TaskMaker is on remo-ai.
+      VOICE_AI_PROVIDER: ${VOICE_AI_PROVIDER:-disabled}
+      VOICE_AI_URL: ${VOICE_AI_URL:-http://taskmaker:8000/api/v1/tasks/generate}
+      VOICE_AI_TOKEN: ${VOICE_AI_TOKEN:-}
     # Pin LAN Jira so the container does not depend on broken/slow DNS inside Docker.
     # Override with JIRA_HOST_IP in deploy/*.env if the address changes.
     extra_hosts:
@@ -48,6 +52,7 @@ services:
       start_period: 20s
     networks:
       - internal
+      - remo-ai
 
   frontend:
     image: ${FRONTEND_IMAGE:?FRONTEND_IMAGE is required}
@@ -70,3 +75,7 @@ volumes:
 networks:
   internal:
     driver: bridge
+  # Shared with Side AI. Ensure before up: docker network create remo-ai
+  remo-ai:
+    external: true
+    name: remo-ai

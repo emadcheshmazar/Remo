@@ -173,6 +173,8 @@ cmd_update() {
   log "pulling images"
   compose pull backend frontend
 
+  ensure_remo_ai_network
+
   log "starting stack"
   compose up -d --remove-orphans
 

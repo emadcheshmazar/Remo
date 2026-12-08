@@ -94,3 +94,12 @@ resolve_health_url() {
   port="${BACKEND_PORT:-8080}"
   printf 'http://%s:%s/health\n' "$host" "$port"
 }
+
+ensure_remo_ai_network() {
+  # Shared bridge for Remo backend ↔ Side AI (TaskMaker). Both compose files mark it external.
+  if docker network inspect remo-ai >/dev/null 2>&1; then
+    return 0
+  fi
+  log "creating docker network remo-ai"
+  docker network create remo-ai >/dev/null
+}
