@@ -42,7 +42,7 @@ cmd_env() {
   # Seed from example if .env does not exist yet
   if [[ ! -f "$ENV_FILE" ]]; then
     cp "$ENV_EXAMPLE" "$ENV_FILE"
-    log "created ${ENV_FILE} from .env.example"
+    log "created ${ENV_FILE} from ${DEPLOY_ENV_FILE##*/} template (${ENV_EXAMPLE})"
   fi
 
   # Apply non-secret production defaults. Image coordinates are owned by

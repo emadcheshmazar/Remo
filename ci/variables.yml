@@ -1,0 +1,32 @@
+# CI/CD defaults for Remo (DevOps). Override secrets in GitLab → Settings → CI/CD → Variables.
+# Do not put these in the app `.env` / `.env.example`.
+
+variables:
+  RUNNER_TAG: shared_50_100
+
+  # Internal registry (password = REGISTRY_PASS in GitLab Variables only)
+  REGISTRY_USER: bi
+  REGISTRY_NAMESPACE: bi
+  PROJECT_NAME: rwms
+  DOCKER_IMAGE: registry.dariasystem.com/daria/docker
+
+  # Job images (override if Hub is blocked)
+  PYTHON_IMAGE: python:3.12-slim
+  NODE_IMAGE: node:20-bookworm
+  ALPINE_IMAGE: alpine:3.20
+
+  # Nexus — no public pypi.org from runners
+  PIP_INDEX_URL: https://nexus.dariasystem.ir/repository/pypi-group/simple
+  PIP_TRUSTED_HOST: nexus.dariasystem.ir
+  BUILD_PIP_INDEX_URL: https://nexus.dariasystem.ir/repository/pypi-group/simple
+  BUILD_PIP_TRUSTED_HOST: nexus.dariasystem.ir
+
+  DEPLOY_PORT: "22"
+  FF_NETWORK_PER_BUILD: "true"
+
+# Required GitLab CI/CD Variables (not in git):
+#   REGISTRY_PASS                          Masked+Protected
+#   DEPLOY_HOST, DEPLOY_PATH, DEPLOY_USER  Protected (scope: development|production)
+#   DEPLOY_SSH_KEY, DEPLOY_KNOWN_HOSTS     File + Protected
+#   SECRET_KEY, POSTGRES_PASSWORD          Masked+Protected (per environment)
+#   ADMIN_PASSWORD                         Masked+Protected (optional)

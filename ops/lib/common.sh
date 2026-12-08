@@ -9,7 +9,8 @@ OPS_DIR="$(cd "${OPS_LIB_DIR}/.." && pwd)"
 ROOT_DIR="$(cd "${OPS_DIR}/.." && pwd)"
 
 COMPOSE_FILE="${COMPOSE_FILE:-${ROOT_DIR}/compose/app.yml}"
-ENV_EXAMPLE="${ENV_EXAMPLE:-${ROOT_DIR}/.env.example}"
+# Server template lives under deploy/ — app root `.env.example` is local-only
+ENV_EXAMPLE="${ENV_EXAMPLE:-${ROOT_DIR}/deploy/.env.example}"
 ENV_FILE="${ENV_FILE:-${ROOT_DIR}/.env}"
 BACKUP_DIR="${BACKUP_DIR:-${ROOT_DIR}/ops/backups}"
 HEALTH_URL="${HEALTH_URL:-}"

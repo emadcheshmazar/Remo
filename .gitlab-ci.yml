@@ -6,7 +6,8 @@
 #   build: build:images          (develop / master / tag)
 #   deploy: auto develop|production
 #
-# Images: $CI_REGISTRY/bi/rwms-{backend,frontend}[-base]:<tag>
+# CI defaults live in ci/variables.yml — app `.env` is local-only.
+# Secrets live in GitLab Variables — never in git.
 
 workflow:
   rules:
@@ -22,33 +23,18 @@ stages:
   - build
   - deploy
 
-variables:
-  RUNNER_TAG: shared_50_100
-  REGISTRY_USER: bi
-  REGISTRY_NAMESPACE: bi
-  PROJECT_NAME: rwms
-  DOCKER_IMAGE: registry.dariasystem.com/daria/docker
-  PYTHON_IMAGE: python:3.12-slim
-  NODE_IMAGE: node:20-bookworm
-  ALPINE_IMAGE: alpine:3.20
-  PIP_INDEX_URL: https://nexus.dariasystem.ir/repository/pypi-group/simple
-  PIP_TRUSTED_HOST: nexus.dariasystem.ir
-  BUILD_PIP_INDEX_URL: https://nexus.dariasystem.ir/repository/pypi-group/simple
-  BUILD_PIP_TRUSTED_HOST: nexus.dariasystem.ir
-  DEPLOY_PORT: "22"
-  FF_NETWORK_PER_BUILD: "true"
-
-default:
-  interruptible: true
-  tags:
-    - $RUNNER_TAG
-
 include:
+  - local: ci/variables.yml
   - local: ci/templates.yml
   - local: ci/jobs/check.yml
   - local: ci/jobs/test.yml
   - local: ci/jobs/build.yml
   - local: ci/jobs/deploy.yml
+
+default:
+  interruptible: true
+  tags:
+    - $RUNNER_TAG
 
 .docker_login:
   before_script:
