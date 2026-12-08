@@ -9,6 +9,7 @@ import { jiraService, type JiraBoard, type JiraConnectionWrite } from '@/service
 import { JiraPeopleSync } from '@/components/jira/JiraPeopleSync'
 import { useToastStore } from '@/store/toast.store'
 import { useT } from '@/hooks/useT'
+import { getErrorMessage } from '@/utils/errors'
 import type { JiraUserMap } from '@/types'
 
 const DEFAULT_JIRA_BASE_URL = 'https://jirarnd.dariarnd.ir'
@@ -179,6 +180,11 @@ export default function JiraSettingsPage() {
         `${t('jira_connected')}: ${info.myself || ''} · ${info.server_title || ''} ${info.version || ''} · ${list.length} ${t('jira_projects_loaded')}`
       )
       useToastStore.getState().push(t('jira_projects_loaded'), 'success')
+    },
+    onError: (error) => {
+      const message = getErrorMessage(error)
+      setTestMessage(message)
+      useToastStore.getState().push(message, 'error')
     },
   })
   const saveMap = useMutation({
@@ -364,7 +370,11 @@ export default function JiraSettingsPage() {
               </div>
             )}
           </div>
-          {testMessage && <p className="text-xs text-emerald-600">{testMessage}</p>}
+          {testMessage && (
+            <p className={`text-xs ${test.isError ? 'text-red-600 dark:text-red-400' : 'text-emerald-600'}`}>
+              {testMessage}
+            </p>
+          )}
         </section>
 
         <section className="remo-panel space-y-2 p-4">

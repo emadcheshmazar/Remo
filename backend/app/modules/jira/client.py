@@ -26,6 +26,18 @@ class JiraError(Exception):
         super().__init__(message)
 
 
+def format_jira_transport_error(exc: BaseException, base_url: str) -> str:
+    """Turn httpx/network failures into a short message the UI can show."""
+    host = base_url.rstrip("/")
+    if isinstance(exc, httpx.TimeoutException):
+        return f"Timed out reaching {host} — Remo server cannot reach Jira (check Docker/firewall routing to Jira)"
+    if isinstance(exc, httpx.ConnectError):
+        return f"Cannot connect to {host} — Remo server cannot reach Jira (DNS/firewall/routing)"
+    if isinstance(exc, httpx.HTTPError):
+        return f"HTTP error talking to {host}: {exc}"
+    return f"Could not reach Jira at {host}: {type(exc).__name__}: {exc}"
+
+
 class JiraClient:
     def __init__(
         self,
@@ -35,6 +47,7 @@ class JiraClient:
         username: str | None = None,
         transport: httpx.AsyncBaseTransport | None = None,
         extra_fields: list[str] | None = None,
+        timeout: float | httpx.Timeout | None = None,
     ):
         self.base_url = base_url.rstrip("/")
         # Custom fields (e.g. Epic Link) to request on issue reads on top of ISSUE_FIELDS.
@@ -46,10 +59,16 @@ class JiraClient:
         else:
             # Jira Server/DC Personal Access Token — Authorization: Bearer <PAT>
             headers["Authorization"] = f"Bearer {secret}"
+        # Connect fails fast; read can take longer for heavy Agile endpoints.
+        resolved_timeout: float | httpx.Timeout
+        if timeout is None:
+            resolved_timeout = httpx.Timeout(30.0, connect=5.0)
+        else:
+            resolved_timeout = timeout
         self._client_kwargs: dict[str, Any] = {
             "base_url": self.base_url,
             "headers": headers,
-            "timeout": 30.0,
+            "timeout": resolved_timeout,
         }
         if transport is not None:
             self._client_kwargs["transport"] = transport
