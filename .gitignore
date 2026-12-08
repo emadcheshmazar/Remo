@@ -22,8 +22,10 @@ npm-debug.log*
 # Docker
 *.log
 
-# DB backups
+# DB backups / deploy state
 infra/backups/
+ops/backups/
+ops/state/
 
 # IDE
 .vscode/
