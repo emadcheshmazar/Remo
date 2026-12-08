@@ -51,7 +51,9 @@ class UserService:
 
     async def list_users(self, actor_id: uuid.UUID, actor_role: str) -> list[User]:
         if actor_role == UserRole.ADMIN:
-            return await self.repo.list_by_roles([UserRole.MANAGER])
+            return await self.repo.list_by_roles(
+                [UserRole.MANAGER, UserRole.SUPERVISOR, UserRole.MEMBER]
+            )
         if actor_role == UserRole.MANAGER:
             return await self.repo.list_for_manager(actor_id)
         if actor_role == UserRole.SUPERVISOR:
@@ -83,18 +85,16 @@ class UserService:
         actor_id: uuid.UUID,
         actor_role: str,
     ) -> User:
-        if actor_role != UserRole.MANAGER:
-            raise HTTPException(status_code=403, detail="Only managers can assign supervisors")
+        if actor_role not in (UserRole.MANAGER, UserRole.ADMIN):
+            raise HTTPException(status_code=403, detail="Only admins and managers can assign supervisors")
         member = await resolve_owned_user(self.repo, actor_id, actor_role, member_id)
         if member.role != UserRole.MEMBER:
             raise HTTPException(status_code=404, detail="Member not found")
         if supervisor_id:
             supervisor = await self.repo.get_by_id(supervisor_id)
-            if (
-                not supervisor
-                or supervisor.role != UserRole.SUPERVISOR
-                or supervisor.created_by != actor_id
-            ):
+            if not supervisor or supervisor.role != UserRole.SUPERVISOR:
+                raise HTTPException(status_code=403, detail="Supervisor not in your team")
+            if actor_role == UserRole.MANAGER and supervisor.created_by != actor_id:
                 raise HTTPException(status_code=403, detail="Supervisor not in your team")
         member.supervisor_id = supervisor_id
         return await self.repo.update(member)

@@ -33,6 +33,22 @@ const STATUS_STYLE: Record<JiraPersonPreview['status'], string> = {
   mapped: 'bg-emerald-50 text-emerald-800 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-200 dark:border-emerald-800',
 }
 
+function downloadTempPasswordsCsv(items: { username: string; password: string }[]) {
+  const escape = (value: string) => `"${value.replace(/"/g, '""')}"`
+  const lines = [
+    'id,password',
+    ...items.map((item) => `${escape(item.username)},${escape(item.password)}`),
+  ]
+  const blob = new Blob([`\uFEFF${lines.join('\n')}\n`], { type: 'text/csv;charset=utf-8' })
+  const url = URL.createObjectURL(blob)
+  const anchor = document.createElement('a')
+  const stamp = new Date().toISOString().slice(0, 10)
+  anchor.href = url
+  anchor.download = `remo-temp-passwords-${stamp}.csv`
+  anchor.click()
+  URL.revokeObjectURL(url)
+}
+
 export function JiraPeopleSync({ projectKey, remoUsers }: Props) {
   const t = useT()
   const qc = useQueryClient()
@@ -276,27 +292,28 @@ export function JiraPeopleSync({ projectKey, remoUsers }: Props) {
                       <span className={`remo-chip border ${STATUS_STYLE[row.status]}`}>
                         {row.status === 'unmatched' ? t('jira_people_new') : row.status === 'conflict' ? t('jira_people_conflict') : t('jira_people_mapped')}
                       </span>
-                      {row.status === 'unmatched' && row.suggested_username && (
+                      {row.status === 'unmatched' && !row.remo_user_id && row.suggested_username && (
                         <div className="remo-hint mt-1">{t('jira_people_will_create')}: {row.suggested_username}</div>
+                      )}
+                      {row.status === 'unmatched' && row.remo_user_id && (
+                        <div className="remo-hint mt-1">{t('jira_people_linked')}</div>
                       )}
                     </td>
                     <td className="px-3 py-2">
-                      {(row.status === 'conflict' || row.status === 'mapped') ? (
-                        <select
-                          value={row.remo_user_id}
-                          onChange={(e) => setRows((prev) => prev.map((item) => (
-                            item.jira_username === row.jira_username ? { ...item, remo_user_id: e.target.value } : item
-                          )))}
-                          className="remo-input !py-1 text-xs"
-                        >
-                          <option value="">—</option>
-                          {remoUsers.map((user) => (
-                            <option key={user.id} value={user.id}>{user.full_name}</option>
-                          ))}
-                        </select>
-                      ) : (
-                        <span className="text-xs text-ink-400">—</span>
-                      )}
+                      <select
+                        value={row.remo_user_id}
+                        onChange={(e) => setRows((prev) => prev.map((item) => (
+                          item.jira_username === row.jira_username ? { ...item, remo_user_id: e.target.value } : item
+                        )))}
+                        className="remo-input !py-1 text-xs"
+                      >
+                        <option value="">
+                          {row.status === 'unmatched' ? t('jira_people_will_create_new') : '—'}
+                        </option>
+                        {remoUsers.map((user) => (
+                          <option key={user.id} value={user.id}>{user.full_name} ({user.username})</option>
+                        ))}
+                      </select>
                     </td>
                     <td className="px-3 py-2">
                       <select
@@ -434,13 +451,22 @@ export function JiraPeopleSync({ projectKey, remoUsers }: Props) {
                 </li>
               ))}
             </ul>
-            <button
-              type="button"
-              onClick={() => setPasswords([])}
-              className="remo-btn-primary mt-4 w-full"
-            >
-              {t('close')}
-            </button>
+            <div className="mt-4 flex gap-2">
+              <button
+                type="button"
+                onClick={() => downloadTempPasswordsCsv(passwords)}
+                className="remo-btn-ghost flex-1"
+              >
+                {t('jira_people_temp_download')}
+              </button>
+              <button
+                type="button"
+                onClick={() => setPasswords([])}
+                className="remo-btn-primary flex-1"
+              >
+                {t('close')}
+              </button>
+            </div>
           </div>
         </div>
       )}

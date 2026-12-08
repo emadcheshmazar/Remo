@@ -10,7 +10,7 @@ import { useT } from '@/hooks/useT'
 import type { Role } from '@/types'
 
 const CREATABLE: Record<Role, Role[]> = {
-  ADMIN: ['MANAGER'],
+  ADMIN: ['MANAGER', 'SUPERVISOR', 'MEMBER'],
   MANAGER: ['SUPERVISOR', 'MEMBER'],
   SUPERVISOR: ['MEMBER'],
   MEMBER: [],

@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect } from 'react'
+import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { useAuthStore } from '@/store/auth.store'
 import { AppLayout } from '@/components/AppLayout'
@@ -22,8 +23,13 @@ export default function AdminPage() {
 
   return (
     <AppLayout>
-      <h1 className="text-lg font-semibold text-gray-800 dark:text-slate-100 mb-6">{t('admin')}</h1>
-      <UserTable title={t('admin')} creatableRoles={['MANAGER']} />
+      <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
+        <h1 className="text-lg font-semibold text-gray-800 dark:text-slate-100">{t('admin')}</h1>
+        <Link href="/settings/jira" className="remo-btn-secondary text-xs">
+          {t('jira_people_sync')}
+        </Link>
+      </div>
+      <UserTable title={t('admin')} creatableRoles={['MANAGER', 'SUPERVISOR', 'MEMBER']} />
     </AppLayout>
   )
 }

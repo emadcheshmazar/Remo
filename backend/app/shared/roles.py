@@ -9,7 +9,8 @@ class UserRole(str, Enum):
 
 
 MANAGEABLE_ROLES: dict[str, list[str]] = {
-    UserRole.ADMIN: [UserRole.MANAGER],
+    # Admin owns full user management: preset accounts + Jira-imported members.
+    UserRole.ADMIN: [UserRole.MANAGER, UserRole.SUPERVISOR, UserRole.MEMBER],
     UserRole.MANAGER: [UserRole.SUPERVISOR, UserRole.MEMBER],
     UserRole.SUPERVISOR: [UserRole.MEMBER],
     UserRole.MEMBER: [],
