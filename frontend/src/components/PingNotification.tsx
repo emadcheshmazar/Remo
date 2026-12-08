@@ -68,7 +68,7 @@ export function PingNotification() {
     } catch {
       localStorage.removeItem(STORAGE_KEY)
     }
-  }, []) // mount only — SSE will overwrite if a new ping arrives
+  }, [setIncomingPing]) // mount + stable store setter — SSE will overwrite if a new ping arrives
 
   // Start/stop bell sound
   useEffect(() => {
@@ -85,7 +85,7 @@ export function PingNotification() {
       stopRef.current?.(); stopRef.current = null
       ctxRef.current?.close(); ctxRef.current = null
     }
-  }, [incomingPing?.check_id])
+  }, [incomingPing])
 
   const titleIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null)
   const notifRef = useRef<Notification | null>(null)
@@ -124,7 +124,7 @@ export function PingNotification() {
       document.title = originalTitle
       notifRef.current?.close()
     }
-  }, [incomingPing?.check_id])
+  }, [incomingPing])
 
   const handleConfirm = useCallback(async () => {
     if (!incomingPing) return

@@ -13,6 +13,7 @@ export interface TaskFilterState {
   due: '' | 'hot' | 'overdue' | 'today' | 'week' | 'ets'
   pipeline: '' | 'backlog' | 'approved'
   unsynced: boolean
+  drafts: boolean
   labelId: string
   assigneeId: string
   q: string
@@ -33,6 +34,7 @@ interface Props {
   onToggleAdvanced: () => void
   onClear: () => void
   onNew: () => void
+  onImport?: () => void
   onPull?: () => void
   pulling?: boolean
   activeFilterCount: number
@@ -51,6 +53,7 @@ export function TaskToolbar({
   onToggleAdvanced,
   onClear,
   onNew,
+  onImport,
   onPull,
   pulling,
   activeFilterCount,
@@ -85,6 +88,11 @@ export function TaskToolbar({
               {t('task_board')}
             </button>
           </div>
+          {onImport && (
+            <button type="button" onClick={onImport} className="remo-btn-secondary">
+              ⇪ {t('task_import_excel')}
+            </button>
+          )}
           <button type="button" onClick={onNew} className="remo-btn-primary">
             + {t('new_task')}
           </button>
@@ -229,6 +237,15 @@ export function TaskToolbar({
                 className="rounded border-ink-300 text-accent-700 focus:ring-accent-500"
               />
               {t('task_unsynced')}
+            </label>
+            <label className="flex items-center gap-2 pt-6 text-sm text-ink-600 dark:text-ink-300">
+              <input
+                type="checkbox"
+                checked={filters.drafts}
+                onChange={(e) => setFilters({ drafts: e.target.checked })}
+                className="rounded border-ink-300 text-accent-700 focus:ring-accent-500"
+              />
+              {t('task_drafts')}
             </label>
             {canManageJira && (
               <div className="sm:col-span-2 flex flex-wrap items-end gap-2">

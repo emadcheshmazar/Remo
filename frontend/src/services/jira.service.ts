@@ -131,4 +131,10 @@ export const jiraService = {
 
   registerWebhook: (callback_url?: string) =>
     api.post<{ ok: boolean; url: string }>('/api/v1/jira/webhook/register', { callback_url: callback_url || null }),
+
+  disconnect: () =>
+    api.delete('/api/v1/jira/connection'),
+
+  deleteUsers: (user_ids: string[]) =>
+    api.delete<{ deleted: number; skipped: number }>('/api/v1/jira/users', { data: { user_ids } }),
 }

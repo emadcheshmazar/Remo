@@ -306,6 +306,7 @@ def task_fingerprint(
     estimate_minutes: int | None,
     assignee_username: str | None,
     labels: list[str],
+    epic_key: str | None = None,
 ) -> str:
     body = {
         "title": (title or "").strip(),
@@ -317,8 +318,38 @@ def task_fingerprint(
         "assignee": (assignee_username or "").strip().lower(),
         "labels": sorted({jira_label(label) for label in labels if label and not is_remo_marker(label)}),
     }
+    epic = (epic_key or "").strip().upper()
+    if epic:
+        # Only when set, so fingerprints of epic-less tasks stay what they were.
+        body["epic"] = epic
     raw = json.dumps(body, sort_keys=True, ensure_ascii=False).encode()
     return hashlib.sha256(raw).hexdigest()
+
+
+EPIC_LINK_SCHEMA = "com.pyxis.greenhopper.jira:gh-epic-link"
+_EPIC_KEY_RE = re.compile(r"^[A-Z][A-Z0-9]+-\d+$")
+
+
+def find_epic_link_field(fields: list[dict]) -> str | None:
+    """Id of the Jira Software "Epic Link" custom field from `GET /rest/api/2/field`."""
+    for field in fields or []:
+        schema = field.get("schema") or {}
+        if schema.get("custom") == EPIC_LINK_SCHEMA and field.get("id"):
+            return str(field["id"])
+    for field in fields or []:
+        if str(field.get("name") or "").strip().lower() == "epic link" and field.get("id"):
+            return str(field["id"])
+    return None
+
+
+def epic_key_from_jira(value: Any) -> str | None:
+    """Epic Link value → issue key (Server/DC sends the key as a string)."""
+    if isinstance(value, dict):
+        value = value.get("key")
+    if not isinstance(value, str):
+        return None
+    key = value.strip().upper()
+    return key if len(key) <= 64 and _EPIC_KEY_RE.match(key) else None
 
 
 def issue_url(base_url: str, key: str) -> str:

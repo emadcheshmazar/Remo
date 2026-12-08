@@ -82,6 +82,36 @@ async def test_list_users_returns_only_manageable(client, admin_token, manager_t
     assert "MANAGER" not in roles
 
 
+async def test_admin_lists_managers_supervisors_and_members(client, admin_token, manager_token):
+    await client.post(
+        "/api/v1/users",
+        json={"username": f"sup_{uuid.uuid4().hex[:6]}", "password": "p", "full_name": "S", "role": "SUPERVISOR"},
+        headers=_auth(manager_token),
+    )
+    await client.post(
+        "/api/v1/users",
+        json={"username": f"mbr_{uuid.uuid4().hex[:6]}", "password": "p", "full_name": "Mb", "role": "MEMBER"},
+        headers=_auth(manager_token),
+    )
+    r = await client.get("/api/v1/users", headers=_auth(admin_token))
+    assert r.status_code == 200
+    roles = {u["role"] for u in r.json()}
+    assert "MANAGER" in roles
+    assert "SUPERVISOR" in roles
+    assert "MEMBER" in roles
+    assert "ADMIN" not in roles
+
+
+async def test_admin_can_create_member(client, admin_token):
+    r = await client.post(
+        "/api/v1/users",
+        json={"username": f"mbr_{uuid.uuid4().hex[:6]}", "password": "pass123", "full_name": "Admin Member", "role": "MEMBER"},
+        headers=_auth(admin_token),
+    )
+    assert r.status_code == 201
+    assert r.json()["role"] == "MEMBER"
+
+
 async def test_update_user(client, admin_token):
     create = await client.post(
         "/api/v1/users",

@@ -2,6 +2,7 @@ import hmac
 import uuid
 
 from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query, Request
+from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_session
@@ -56,6 +57,14 @@ async def save_connection(
 ):
     actor_id, role = _actor(current_user)
     return await svc.save(body, actor_id, role)
+
+
+@router.delete("/jira/connection", status_code=204)
+async def disconnect(
+    current_user: dict = Depends(require_roles(UserRole.ADMIN, UserRole.MANAGER)),
+    svc: JiraSettingsService = Depends(_svc),
+):
+    await svc.disconnect()
 
 
 @router.post("/jira/connection/test")
@@ -175,6 +184,20 @@ async def import_jira_people(
 ):
     actor_id, role = _actor(current_user)
     return await svc.import_project_people(body, actor_id, role)
+
+
+class _DeleteUsersBody(BaseModel):
+    user_ids: list[uuid.UUID]
+
+
+@router.delete("/jira/users")
+async def delete_jira_users(
+    body: _DeleteUsersBody,
+    current_user: dict = Depends(require_roles(UserRole.ADMIN, UserRole.MANAGER)),
+    svc: JiraSettingsService = Depends(_svc),
+):
+    actor_id, role = _actor(current_user)
+    return await svc.delete_users(body.user_ids, actor_id, role)
 
 
 @router.get("/jira/remo-users", response_model=list[UserBrief])

@@ -1,16 +1,27 @@
+import asyncio
 import uuid
 from datetime import date, datetime, timedelta, timezone
 
 from fastapi import HTTPException, UploadFile, status
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.uploads import delete_upload, save_upload
+from app.modules.jira.model import JiraUserMap
+from app.modules.tasks.excel import ExcelFormatError, ParsedRow, parse_workbook
 from app.modules.tasks.model import Task, TaskAttachment, TaskLabel
 from app.modules.tasks.repository import TaskRepository
 from app.modules.tasks.schema import (
     AssigneeRead,
     AttachmentRead,
+    BulkDiscardResult,
+    BulkError,
+    BulkPublishResult,
+    BulkUpdateItem,
+    BulkUpdateResult,
+    ImportResult,
+    ImportSkipped,
+    ImportWarning,
     LabelCreate,
     LabelRead,
     LabelUpdate,
@@ -22,7 +33,9 @@ from app.modules.tasks.schema import (
     TaskEventRead,
     TaskPipeline,
     TaskRead,
+    TaskPriority,
     TaskRecurrence,
+    TaskType,
     TaskUpdate,
     UserBrief,
 )
@@ -30,6 +43,22 @@ from app.modules.users.model import User
 from app.modules.users.repository import UserRepository
 from app.shared.dates import current_ets_bounds, tehran_today, tehran_week_bounds
 from app.shared.roles import UserRole
+
+
+CLEARABLE_FIELDS = frozenset(
+    {"description", "epic_key", "estimate_minutes", "due_date", "repo_name", "reproduction_steps"}
+)
+
+
+def _bulk_error(task_id: uuid.UUID, exc: HTTPException) -> BulkError:
+    detail = exc.detail
+    if isinstance(detail, dict):
+        return BulkError(
+            id=task_id,
+            message=str(detail.get("message", "Error")),
+            missing_fields=list(detail.get("missing_fields", [])),
+        )
+    return BulkError(id=task_id, message=str(detail))
 
 
 def _now() -> datetime:
@@ -49,6 +78,10 @@ def _canonical_status(value: str) -> str:
 
 def _attachment_url(attachment_id: uuid.UUID) -> str:
     return f"/api/v1/tasks/attachments/{attachment_id}/file"
+
+
+IMPORT_SOURCE_EXCEL = "excel"
+_MAX_ESTIMATE_MINUTES = 60 * 24 * 90
 
 
 class TaskService:
@@ -109,6 +142,27 @@ class TaskService:
             created_at=row.created_at,
         )
 
+    def _missing_fields(self, task: Task, assignee_count: int) -> list[str]:
+        """Required-but-empty fields of an Excel-imported draft; every other task → []."""
+        if not task.is_draft or task.import_source != IMPORT_SOURCE_EXCEL:
+            return []
+        urgent = task.task_type == TaskType.urgent
+        missing: list[str] = []
+        if not (task.title or "").strip():
+            missing.append("title")
+        if not (task.description or "").strip():
+            missing.append("description")
+        if assignee_count < 1:
+            missing.append("assignee")
+        # Sub-tasks inherit the epic in Jira Server/DC.
+        if not urgent and task.parent_task_id is None and not task.epic_key:
+            missing.append("epic")
+        if not urgent and task.estimate_minutes is None:
+            missing.append("estimate")
+        if not urgent and task.due_date is None:
+            missing.append("due_date")
+        return missing
+
     async def _present_many(
         self,
         tasks: list[Task],
@@ -141,7 +195,7 @@ class TaskService:
         for row in await self.repo.attachments_for(ids):
             attachments_by_task[row.task_id].append(self._to_attachment(row))
         children_by_parent: dict[uuid.UUID, list[TaskChildBrief]] = {task_id: [] for task_id in ids}
-        for child in await self.repo.children_for(ids):
+        for child in await self.repo.children_for(ids, viewer_id=actor_id):
             children_by_parent.setdefault(child.parent_task_id, []).append(  # type: ignore[arg-type]
                 TaskChildBrief(
                     id=child.id,
@@ -206,6 +260,10 @@ class TaskService:
                 source=task.source,
                 jira_issue_key=task.jira_issue_key,
                 jira_sync_status=task.jira_sync_status,
+                is_draft=bool(task.is_draft),
+                epic_key=task.epic_key,
+                import_source=task.import_source,
+                missing_fields=self._missing_fields(task, len(assignees_by_task.get(task.id, []))),
                 jira_sync_error=task.jira_sync_error,
                 jira_url=task.jira_url,
                 jira_status_id=task.jira_status_id,
@@ -244,7 +302,7 @@ class TaskService:
         include_org = actor_role == UserRole.MANAGER
         org_id = await self._org_id(actor_id, actor_role)
         task = await self.repo.visible_ids(
-            task_id, viewer_ids, org_manager_id=org_id, include_org=include_org
+            task_id, viewer_ids, org_manager_id=org_id, include_org=include_org, actor_id=actor_id
         )
         if task is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found")
@@ -285,7 +343,10 @@ class TaskService:
         roots_only: bool,
         assignee_id: uuid.UUID | None,
         q: str | None,
-    ) -> list[TaskRead]:
+        drafts: bool = False,
+        page: int = 1,
+        page_size: int = 25,
+    ) -> tuple[list[TaskRead], int]:
         self._reject_admin(actor_role)
         if scope == "inbox" and actor_role not in (UserRole.MANAGER, UserRole.SUPERVISOR):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Inbox is for supervisors")
@@ -310,7 +371,7 @@ class TaskService:
         include_org = actor_role == UserRole.MANAGER
         org_id = await self._org_id(actor_id, actor_role)
         inbox_only = True if scope == "inbox" else needs_assignment
-        tasks = await self.repo.list_visible(
+        tasks, total = await self.repo.list_visible(
             viewer_ids,
             org_manager_id=org_id,
             include_org=include_org,
@@ -331,11 +392,14 @@ class TaskService:
             roots_only=roots_only,
             assignee_id=assignee_id,
             q=q,
+            drafts=drafts,
+            page=page,
+            page_size=page_size,
         )
         if due == "today":
             tasks = [task for task in tasks if task.status != "cancelled"]
         presented = await self._present_many(tasks, actor_id, actor_role)
-        return presented  # type: ignore[return-value]
+        return presented, total  # type: ignore[return-value]
 
     async def get_task(self, task_id: uuid.UUID, actor_id: uuid.UUID, actor_role: str) -> TaskDetail:
         task = await self._require_visible(task_id, actor_id, actor_role)
@@ -366,10 +430,14 @@ class TaskService:
         assignee_ids: list[uuid.UUID],
         *,
         needs_assignment: bool,
+        import_source: str | None = None,
+        unmapped_assignee: str | None = None,
     ) -> Task:
         due = data.due_date
         if due is None and data.task_type == "urgent":
             due = tehran_today()
+        draft = bool(data.draft)
+        # Approval intent is kept on the draft; it is private until published.
         auto = bool(data.auto_approve)
         pipeline = TaskPipeline.approved if auto else TaskPipeline.backlog
         approval = TaskApproval.approved if auto else TaskApproval.pending
@@ -397,7 +465,11 @@ class TaskService:
             org_manager_id=org_id,
             source="remo",
             sync_origin="remo",
-            jira_sync_status="pending",
+            is_draft=draft,
+            epic_key=data.epic_key,
+            import_source=import_source,
+            unmapped_assignee=unmapped_assignee,
+            jira_sync_status="draft" if draft else "pending",
             created_at=_now(),
             updated_at=_now(),
         )
@@ -406,6 +478,8 @@ class TaskService:
         await self.repo.replace_assignees(task.id, assignee_ids)
         await self.repo.replace_labels(task.id, data.label_ids)
         detail = f"{data.task_type}: {data.title}"
+        if draft:
+            detail += " (draft)"
         if needs_assignment:
             detail += " (needs assignment)"
         elif assignee_ids:
@@ -413,12 +487,18 @@ class TaskService:
         self.repo.add_event(task.id, "created", detail, actor_id)
         return task
 
+    def _assert_not_draft(self, task: Task) -> None:
+        if task.is_draft:
+            raise HTTPException(status_code=422, detail="Publish the draft first")
+
     async def _assert_parent(
         self, parent_task_id: uuid.UUID | None, actor_id: uuid.UUID, actor_role: str
     ) -> None:
         if parent_task_id is None:
             return
         parent = await self._require_visible(parent_task_id, actor_id, actor_role)
+        if parent.is_draft:
+            raise HTTPException(status_code=422, detail="Publish the draft first")
         if parent.parent_task_id is not None:
             raise HTTPException(status_code=422, detail="Subtasks cannot have their own subtasks")
 
@@ -441,7 +521,8 @@ class TaskService:
             await self.session.commit()
             from app.modules.jira.sync import schedule_push
 
-            await schedule_push(self.session, task.id, "push_create")
+            if not task.is_draft:
+                await schedule_push(self.session, task.id, "push_create")
             return TaskCreateResult(tasks=[await self.get_task(task.id, actor_id, actor_role)])
 
         if not assignee_ids:
@@ -450,7 +531,8 @@ class TaskService:
             await self.session.commit()
             from app.modules.jira.sync import schedule_push
 
-            await schedule_push(self.session, task.id, "push_create")
+            if not task.is_draft:
+                await schedule_push(self.session, task.id, "push_create")
             return TaskCreateResult(tasks=[await self.get_task(task.id, actor_id, actor_role)])
 
         await self._assert_assignees(actor_id, actor_role, assignee_ids)
@@ -462,13 +544,185 @@ class TaskService:
         await self.session.commit()
         from app.modules.jira.sync import schedule_push
 
-        for task_id in created_ids:
-            await schedule_push(self.session, task_id, "push_create")
+        if not data.draft:
+            for task_id in created_ids:
+                await schedule_push(self.session, task_id, "push_create")
         details = [await self.get_task(task_id, actor_id, actor_role) for task_id in created_ids]
         return TaskCreateResult(tasks=details)
 
+    async def _assignee_resolver(self, actor_id: uuid.UUID, actor_role: str):
+        """Name → user id, limited to the users the actor may assign (same set as `_assert_assignees`).
+
+        Lookup order: Remo username → JiraUserMap.jira_username → exact full name.
+        """
+        allowed = await self.assignable_users(actor_id, actor_role)
+        allowed_ids = {user.id for user in allowed}
+        by_username = {user.username.lower(): user.id for user in allowed}
+        by_jira: dict[str, uuid.UUID] = {}
+        if allowed_ids:
+            result = await self.session.execute(
+                select(JiraUserMap).where(JiraUserMap.remo_user_id.in_(allowed_ids))
+            )
+            by_jira = {row.jira_username.lower(): row.remo_user_id for row in result.scalars().all()}  # type: ignore[misc]
+        by_full_name: dict[str, list[uuid.UUID]] = {}
+        for user in allowed:
+            by_full_name.setdefault((user.full_name or "").strip(), []).append(user.id)
+
+        def resolve(name: str) -> uuid.UUID | None:
+            key = name.strip().lower()
+            if key in by_username:
+                return by_username[key]
+            if key in by_jira:
+                return by_jira[key]
+            matches = by_full_name.get(name.strip(), [])
+            return matches[0] if len(matches) == 1 else None
+
+        return resolve
+
+    async def _resolve_parent(
+        self, key: str, actor_id: uuid.UUID, actor_role: str
+    ) -> tuple[uuid.UUID | None, str | None]:
+        """A published, visible, top-level task by local or Jira key → (id, None); else (None, reason)."""
+        wanted = key.strip().upper()
+        result = await self.session.execute(
+            select(Task).where(or_(func.upper(Task.local_key) == wanted, func.upper(Task.jira_issue_key) == wanted))
+        )
+        reason = f"Unknown parent task: {key}"
+        for candidate in result.scalars().all():
+            try:
+                await self._assert_parent(candidate.id, actor_id, actor_role)
+            except HTTPException as exc:
+                if exc.status_code != status.HTTP_404_NOT_FOUND:
+                    reason = f"Parent {key} ignored: {exc.detail}"
+                continue
+            return candidate.id, None
+        return None, reason
+
+    async def import_excel(self, data: bytes, actor_id: uuid.UUID, actor_role: str) -> ImportResult:
+        self._reject_admin(actor_role)
+        try:
+            rows = await asyncio.to_thread(parse_workbook, data)
+        except ExcelFormatError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+        org_id = await self._org_id(actor_id, actor_role)
+        resolve_assignee = await self._assignee_resolver(actor_id, actor_role)
+        label_cache: dict[str, uuid.UUID | None] = {}
+        skipped: list[ImportSkipped] = []
+        warnings: list[ImportWarning] = []
+        created_ids: list[uuid.UUID] = []
+
+        for row in rows:
+            if not row.summary:
+                skipped.append(ImportSkipped(row=row.row, reason="Summary is empty"))
+                continue
+
+            def warn(field: str, message: str, _row: ParsedRow = row) -> None:
+                warnings.append(ImportWarning(row=_row.row, field=field, message=message))
+
+            title = row.summary
+            if len(title) > 255:
+                title = title[:255]
+                warn("summary", "Summary was longer than 255 characters and was cut")
+            for field_name, message in row.problems.items():
+                warn(field_name, message)
+
+            estimate = row.estimate_minutes
+            if estimate is not None and estimate > _MAX_ESTIMATE_MINUTES:
+                warn("estimate", "Estimate is too large")
+                estimate = None
+            epic_key = row.epic_key
+            if epic_key is not None and len(epic_key) > 64:
+                warn("epic", f"Invalid epic key: {epic_key}")
+                epic_key = None
+
+            label_ids: list[uuid.UUID] = []
+            unknown_labels: list[str] = []
+            for title_text in row.labels:
+                cache_key = title_text.lower()
+                if cache_key not in label_cache:
+                    label = await self.repo.label_by_title(org_id, title_text)
+                    label_cache[cache_key] = label.id if label else None
+                label_id = label_cache[cache_key]
+                if label_id is None:
+                    unknown_labels.append(title_text)
+                elif label_id not in label_ids:
+                    label_ids.append(label_id)
+            if unknown_labels:
+                warn("labels", "Unknown labels ignored: " + ", ".join(unknown_labels))
+
+            parent_id: uuid.UUID | None = None
+            if row.parent_key:
+                parent_id, reason = await self._resolve_parent(row.parent_key, actor_id, actor_role)
+                if reason:
+                    warn("parent", reason)
+
+            resolved: list[uuid.UUID] = []
+            unresolved: list[str] = []
+            for name in row.assignees:
+                user_id = resolve_assignee(name)
+                if user_id is None:
+                    if name not in unresolved:
+                        unresolved.append(name)
+                elif user_id not in resolved:
+                    resolved.append(user_id)
+            if unresolved:
+                warn("assignee", "Unknown or not assignable: " + ", ".join(unresolved))
+
+            # Built without validation: the sprint estimate/due rule is replaced by
+            # missing_fields + the publish gate for imported drafts.
+            create = TaskCreate.model_construct(
+                title=title,
+                estimate_minutes=estimate,
+                due_date=row.due_date,
+                description=row.description,
+                priority=row.priority or TaskPriority.medium,
+                task_type=row.task_type or TaskType.sprint,
+                reproduction_steps=row.reproduction_steps,
+                screenshot_url=None,
+                recurrence=TaskRecurrence.none,
+                recurrence_until=None,
+                parent_task_id=parent_id,
+                repo_name=(row.repo_name or "")[:200] or None,
+                epic_key=epic_key,
+                auto_approve=actor_role == UserRole.MEMBER,
+                draft=True,
+                assignee_ids=[],
+                label_ids=label_ids,
+            )
+            # Meeting rule: one task per resolved person, plus one flagged draft per bad name.
+            targets: list[tuple[uuid.UUID | None, str | None]] = [(uid, None) for uid in resolved]
+            targets += [(None, name[:200]) for name in unresolved]
+            if not targets:
+                targets = [(None, None)]
+            for user_id, raw_name in targets:
+                task = await self._create_one(
+                    create,
+                    actor_id,
+                    org_id,
+                    [user_id] if user_id else [],
+                    needs_assignment=user_id is None,
+                    import_source=IMPORT_SOURCE_EXCEL,
+                    unmapped_assignee=raw_name,
+                )
+                created_ids.append(task.id)
+
+        await self.session.commit()
+        created: list[TaskRead] = []
+        if created_ids:
+            result = await self.session.execute(select(Task).where(Task.id.in_(created_ids)))
+            by_id = {task.id: task for task in result.scalars().all()}
+            ordered = [by_id[task_id] for task_id in created_ids if task_id in by_id]
+            created = await self._present_many(ordered, actor_id, actor_role)  # type: ignore[assignment]
+        return ImportResult(created=created, skipped=skipped, warnings=warnings)
+
     async def update_task(
-        self, task_id: uuid.UUID, data: TaskUpdate, actor_id: uuid.UUID, actor_role: str
+        self,
+        task_id: uuid.UUID,
+        data: TaskUpdate,
+        actor_id: uuid.UUID,
+        actor_role: str,
+        clear: frozenset[str] = frozenset(),
     ) -> TaskDetail:
         task = await self._require_visible(task_id, actor_id, actor_role)
         org_id = task.org_manager_id or await self._org_id(actor_id, actor_role)
@@ -537,6 +791,9 @@ class TaskService:
         if data.recurrence_until is not None and data.recurrence_until != task.recurrence_until:
             changes.append(f"recurrence until: {task.recurrence_until} → {data.recurrence_until}")
             task.recurrence_until = data.recurrence_until
+        if "epic_key" in data.model_fields_set and data.epic_key != task.epic_key:
+            changes.append(f"epic: {task.epic_key} → {data.epic_key}")
+            task.epic_key = data.epic_key
         if data.repo_name is not None:
             new_repo = data.repo_name.strip() or None
             if new_repo != task.repo_name:
@@ -555,6 +812,11 @@ class TaskService:
                 changes.append(f"parent → {new_parent}")
                 task.parent_task_id = new_parent
 
+        for field in sorted(clear & CLEARABLE_FIELDS):
+            if getattr(task, field) is not None:
+                changes.append(f"{field} cleared")
+                setattr(task, field, None)
+
         task.updated_at = _now()
         task.sync_origin = "remo"
         self.repo.add_event(task.id, "updated", "; ".join(changes) if changes else None, actor_id)
@@ -570,6 +832,7 @@ class TaskService:
         if actor_role not in (UserRole.MANAGER, UserRole.SUPERVISOR):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Insufficient permissions")
         task = await self._require_visible(task_id, actor_id, actor_role)
+        self._assert_not_draft(task)
         if approve:
             if task.needs_assignment:
                 raise HTTPException(status_code=422, detail="Assign someone before approving")
@@ -695,6 +958,9 @@ class TaskService:
     ) -> TaskDetail:
         task = await self._require_visible(task_id, actor_id, actor_role)
         next_value = new_status.strip()
+        if next_value != "cancelled":
+            # A draft can only be discarded; work on it starts after publishing.
+            self._assert_not_draft(task)
         next_status = next_value if next_value in ("todo", "in_progress", "done", "cancelled") else _canonical_status(next_value)
         spawned: Task | None = None
         if task.status != next_status or task.board_column != next_value:
@@ -723,10 +989,83 @@ class TaskService:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Insufficient permissions")
         return await self.transition(task_id, "cancelled", actor_id, actor_role)
 
+    async def publish(self, task_id: uuid.UUID, actor_id: uuid.UUID, actor_role: str) -> TaskDetail:
+        task = await self._require_visible(task_id, actor_id, actor_role)
+        if task.reporter_id != actor_id:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only the author can publish")
+        if not task.is_draft:
+            raise HTTPException(status_code=422, detail="Task is not a draft")
+        if task.status == "cancelled":
+            raise HTTPException(status_code=422, detail="Draft was discarded")
+        assignee_count = len(await self.repo.assignees_for([task.id]))
+        missing = self._missing_fields(task, assignee_count)
+        if missing:
+            raise HTTPException(
+                status_code=422,
+                detail={"message": "Missing required fields", "missing_fields": missing},
+            )
+        task.is_draft = False
+        task.jira_sync_status = "pending"
+        task.updated_at = _now()
+        task.sync_origin = "remo"
+        self.repo.add_event(task.id, "published", None, actor_id)
+        await self.session.commit()
+        from app.modules.jira.sync import schedule_push
+
+        await schedule_push(self.session, task.id, "push_create")
+        return await self.get_task(task.id, actor_id, actor_role)
+
+    async def bulk_update(
+        self, items: list[BulkUpdateItem], actor_id: uuid.UUID, actor_role: str
+    ) -> BulkUpdateResult:
+        updated: list[TaskRead] = []
+        errors: list[BulkError] = []
+        for item in items:
+            clear = frozenset(
+                f for f in item.model_fields_set if f in CLEARABLE_FIELDS and getattr(item, f) is None
+            )
+            try:
+                updated.append(await self.update_task(item.id, item, actor_id, actor_role, clear=clear))
+            except HTTPException as exc:
+                await self.session.rollback()
+                errors.append(_bulk_error(item.id, exc))
+        return BulkUpdateResult(updated=updated, errors=errors)
+
+    async def bulk_publish(
+        self, ids: list[uuid.UUID], actor_id: uuid.UUID, actor_role: str
+    ) -> BulkPublishResult:
+        published: list[TaskRead] = []
+        errors: list[BulkError] = []
+        for task_id in dict.fromkeys(ids):
+            try:
+                published.append(await self.publish(task_id, actor_id, actor_role))
+            except HTTPException as exc:
+                await self.session.rollback()
+                errors.append(_bulk_error(task_id, exc))
+        return BulkPublishResult(published=published, errors=errors)
+
+    async def bulk_discard(
+        self, ids: list[uuid.UUID], actor_id: uuid.UUID, actor_role: str
+    ) -> BulkDiscardResult:
+        discarded: list[uuid.UUID] = []
+        errors: list[BulkError] = []
+        for task_id in dict.fromkeys(ids):
+            try:
+                task = await self._require_visible(task_id, actor_id, actor_role)
+                if not task.is_draft:
+                    raise HTTPException(status_code=422, detail="Not a draft")
+                await self.cancel(task_id, actor_id, actor_role)
+                discarded.append(task_id)
+            except HTTPException as exc:
+                await self.session.rollback()
+                errors.append(_bulk_error(task_id, exc))
+        return BulkDiscardResult(discarded=discarded, errors=errors)
+
     async def retry_sync(self, task_id: uuid.UUID, actor_id: uuid.UUID, actor_role: str) -> TaskDetail:
         if actor_role not in (UserRole.MANAGER, UserRole.SUPERVISOR):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Insufficient permissions")
         task = await self._require_visible(task_id, actor_id, actor_role)
+        self._assert_not_draft(task)
         from app.modules.jira.sync import schedule_push
 
         job_type = "push_update" if task.jira_issue_key else "push_create"

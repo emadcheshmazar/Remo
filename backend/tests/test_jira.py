@@ -396,3 +396,286 @@ async def test_webhook_user_map_and_pull(client, manager_token, monkeypatch):
     titles = {row["title"] for row in mine.json()}
     assert "Polled" in titles
     assert "Ignore me" not in titles
+
+
+async def test_draft_skips_jira_until_published(client, manager_token, monkeypatch):
+    monkeypatch.setenv("JIRA_SYNC_INLINE", "1")
+    _FakeJira.calls = []
+    monkeypatch.setattr("app.modules.jira.client.httpx.AsyncClient", _FakeJira)
+
+    _, sup_token, _ = await _create_and_login(client, manager_token, role="SUPERVISOR")
+    member_id, _, _ = await _create_and_login(client, sup_token, role="MEMBER")
+    saved = await client.put("/api/v1/jira/connection", json=_connection_body(), headers=_auth(manager_token))
+    assert saved.status_code == 200, saved.text
+
+    created = await client.post(
+        "/api/v1/tasks", json=_task_body(assignee_ids=[member_id], draft=True), headers=_auth(sup_token)
+    )
+    assert created.status_code == 201, created.text
+    draft = created.json()["tasks"][0]
+    edited = await client.patch(f"/api/v1/tasks/{draft['id']}", json={"title": "Still draft"}, headers=_auth(sup_token))
+    assert edited.status_code == 200, edited.text
+    assert edited.json()["jira_sync_status"] == "draft"
+    assert not any(call[0] == "POST" and call[1].endswith("/issue") for call in _FakeJira.calls)
+
+    published = await client.post(f"/api/v1/tasks/{draft['id']}/publish", headers=_auth(sup_token))
+    assert published.status_code == 200, published.text
+    body = published.json()
+    assert body["is_draft"] is False
+    assert body["jira_sync_status"] == "synced"
+    assert body["jira_issue_key"] == "RWMS-7"
+    post = next(call for call in _FakeJira.calls if call[0] == "POST" and call[1].endswith("/issue"))
+    assert post[2]["fields"]["summary"] == "Still draft"
+
+
+# ---------------------------------------------------------------------------
+# Epic Link
+# ---------------------------------------------------------------------------
+
+EPIC_FIELD = {
+    "id": "customfield_10008",
+    "name": "Epic Link",
+    "custom": True,
+    "schema": {"type": "any", "custom": "com.pyxis.greenhopper.jira:gh-epic-link", "customId": 10008},
+}
+
+
+def test_find_epic_link_field():
+    from app.modules.jira.mapper import find_epic_link_field
+
+    others = [
+        {"id": "summary", "name": "Summary", "schema": {"type": "string", "system": "summary"}},
+        {"id": "customfield_10100", "name": "Sprint", "schema": {"custom": "com.pyxis.greenhopper.jira:gh-sprint"}},
+    ]
+    assert find_epic_link_field([*others, EPIC_FIELD]) == "customfield_10008"
+    # Renamed field still found by its schema type; a plain "Epic Link" name is the fallback.
+    assert find_epic_link_field([{**EPIC_FIELD, "name": "پیوند اپیک"}]) == "customfield_10008"
+    assert find_epic_link_field([{"id": "customfield_7", "name": "epic link", "schema": {}}]) == "customfield_7"
+    assert find_epic_link_field(others) is None
+    assert find_epic_link_field([]) is None
+
+
+def test_fingerprint_epic_is_stable_when_absent():
+    from app.modules.jira.mapper import task_fingerprint
+
+    base = dict(
+        title="t", description="d", due=None, priority="medium", status="todo",
+        estimate_minutes=60, assignee_username="a", labels=[],
+    )
+    assert task_fingerprint(**base) == task_fingerprint(**base, epic_key=None)
+    assert task_fingerprint(**base, epic_key="RWMS-1") != task_fingerprint(**base)
+    assert task_fingerprint(**base, epic_key="rwms-1") == task_fingerprint(**base, epic_key="RWMS-1")
+
+
+def _epic_jira(field_list):
+    class _EpicJira(_FakeJira):
+        async def request(self, method, url, **kwargs):
+            if method == "GET" and url.endswith("/rest/api/2/field"):
+                _FakeJira.calls.append((method, url, None))
+                return _Resp(200, field_list)
+            return await super().request(method, url, **kwargs)
+
+    return _EpicJira
+
+
+def _created_fields():
+    posts = [call for call in _FakeJira.calls if call[0] == "POST" and call[1].endswith("/issue")]
+    return posts[-1][2]["fields"]
+
+
+async def test_push_sends_epic_link(client, manager_token, monkeypatch):
+    monkeypatch.setenv("JIRA_SYNC_INLINE", "1")
+    _FakeJira.calls = []
+    monkeypatch.setattr("app.modules.jira.client.httpx.AsyncClient", _epic_jira([EPIC_FIELD]))
+
+    _, sup_token, _ = await _create_and_login(client, manager_token, role="SUPERVISOR")
+    member_id, _, _ = await _create_and_login(client, sup_token, role="MEMBER")
+    saved = await client.put("/api/v1/jira/connection", json=_connection_body(), headers=_auth(manager_token))
+    assert saved.status_code == 200, saved.text
+
+    created = await client.post(
+        "/api/v1/tasks", json=_task_body(assignee_ids=[member_id], epic_key="RWMS-1"), headers=_auth(sup_token)
+    )
+    assert created.status_code == 201, created.text
+    parent = created.json()["tasks"][0]
+    assert parent["jira_sync_status"] == "synced"
+    assert _created_fields()["customfield_10008"] == "RWMS-1"
+
+    child = await client.post(
+        "/api/v1/tasks",
+        json=_task_body(assignee_ids=[member_id], epic_key="RWMS-1", parent_task_id=parent["id"], title="Child"),
+        headers=_auth(sup_token),
+    )
+    assert child.status_code == 201, child.text
+    assert "customfield_10008" not in _created_fields()
+
+    plain = await client.post("/api/v1/tasks", json=_task_body(assignee_ids=[member_id]), headers=_auth(sup_token))
+    assert plain.status_code == 201, plain.text
+    assert "customfield_10008" not in _created_fields()
+
+    # Edits keep sending the epic.
+    _FakeJira.calls = []
+    edited = await client.patch(
+        f"/api/v1/tasks/{parent['id']}", json={"epic_key": "RWMS-2"}, headers=_auth(sup_token)
+    )
+    assert edited.status_code == 200, edited.text
+    put = next(call for call in _FakeJira.calls if call[0] == "PUT" and "/issue/RWMS-7" in call[1])
+    assert put[2]["fields"]["customfield_10008"] == "RWMS-2"
+    # The field id was cached on connection save: no second discovery call.
+    assert not any(call[1].endswith("/rest/api/2/field") for call in _FakeJira.calls)
+
+
+async def test_push_without_epic_field_skips_epic(client, manager_token, monkeypatch):
+    monkeypatch.setenv("JIRA_SYNC_INLINE", "1")
+    _FakeJira.calls = []
+    monkeypatch.setattr("app.modules.jira.client.httpx.AsyncClient", _epic_jira([{"id": "summary", "name": "Summary"}]))
+
+    _, sup_token, _ = await _create_and_login(client, manager_token, role="SUPERVISOR")
+    member_id, _, _ = await _create_and_login(client, sup_token, role="MEMBER")
+    saved = await client.put("/api/v1/jira/connection", json=_connection_body(), headers=_auth(manager_token))
+    assert saved.status_code == 200, saved.text
+
+    created = await client.post(
+        "/api/v1/tasks", json=_task_body(assignee_ids=[member_id], epic_key="RWMS-1"), headers=_auth(sup_token)
+    )
+    assert created.status_code == 201, created.text
+    task = created.json()["tasks"][0]
+    assert task["jira_sync_status"] == "synced"
+    fields = _created_fields()
+    assert not any(key.startswith("customfield_") for key in fields)
+    detail = await client.get(f"/api/v1/tasks/{task['id']}", headers=_auth(sup_token))
+    assert any(event["action"] == "epic_skipped" for event in detail.json()["events"])
+    # Discovery was retried lazily on push (after the save-time attempt).
+    assert sum(1 for call in _FakeJira.calls if call[1].endswith("/rest/api/2/field")) >= 2
+
+
+async def test_push_retries_without_rejected_epic(client, manager_token, monkeypatch):
+    monkeypatch.setenv("JIRA_SYNC_INLINE", "1")
+    _FakeJira.calls = []
+    base = _epic_jira([EPIC_FIELD])
+
+    class _RejectEpic(base):
+        async def request(self, method, url, **kwargs):
+            body = kwargs.get("json") or {}
+            if method == "POST" and url.endswith("/issue") and "customfield_10008" in (body.get("fields") or {}):
+                _FakeJira.calls.append((method, url, body))
+                return _Resp(400, {"errors": {"customfield_10008": "Issue RWMS-404 does not exist or is not an epic."}})
+            return await super().request(method, url, **kwargs)
+
+    monkeypatch.setattr("app.modules.jira.client.httpx.AsyncClient", _RejectEpic)
+    _, sup_token, _ = await _create_and_login(client, manager_token, role="SUPERVISOR")
+    member_id, _, _ = await _create_and_login(client, sup_token, role="MEMBER")
+    saved = await client.put("/api/v1/jira/connection", json=_connection_body(), headers=_auth(manager_token))
+    assert saved.status_code == 200, saved.text
+
+    created = await client.post(
+        "/api/v1/tasks", json=_task_body(assignee_ids=[member_id], epic_key="RWMS-404"), headers=_auth(sup_token)
+    )
+    assert created.status_code == 201, created.text
+    task = created.json()["tasks"][0]
+    assert task["jira_sync_status"] == "synced"
+    fields = _created_fields()
+    assert "customfield_10008" not in fields
+    # Only the epic was dropped, not the other optional fields.
+    assert "assignee" in fields and "timetracking" in fields
+    detail = await client.get(f"/api/v1/tasks/{task['id']}", headers=_auth(sup_token))
+    actions = [event["action"] for event in detail.json()["events"]]
+    assert "epic_skipped" in actions and "sync_warning" not in actions
+
+
+async def test_push_discovers_epic_field_lazily(client, manager_token, monkeypatch):
+    monkeypatch.setenv("JIRA_SYNC_INLINE", "1")
+    _FakeJira.calls = []
+    # Save while Jira can't list fields → nothing cached.
+    monkeypatch.setattr("app.modules.jira.client.httpx.AsyncClient", _FakeJira)
+    _, sup_token, _ = await _create_and_login(client, manager_token, role="SUPERVISOR")
+    member_id, _, _ = await _create_and_login(client, sup_token, role="MEMBER")
+    saved = await client.put("/api/v1/jira/connection", json=_connection_body(), headers=_auth(manager_token))
+    assert saved.status_code == 200, saved.text
+
+    monkeypatch.setattr("app.modules.jira.client.httpx.AsyncClient", _epic_jira([EPIC_FIELD]))
+    created = await client.post(
+        "/api/v1/tasks", json=_task_body(assignee_ids=[member_id], epic_key="RWMS-4"), headers=_auth(sup_token)
+    )
+    assert created.status_code == 201, created.text
+    assert _created_fields()["customfield_10008"] == "RWMS-4"
+
+    from app.modules.jira.model import JiraConnection
+    from sqlalchemy import select
+    from tests.conftest import TEST_DB_URL
+    from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession
+
+    engine = create_async_engine(TEST_DB_URL)
+    async with AsyncSession(engine) as session:
+        conn = (await session.execute(select(JiraConnection))).scalar_one()
+        assert conn.epic_link_field_id == "customfield_10008"
+    await engine.dispose()
+
+
+async def test_pull_reads_epic(client, manager_token, monkeypatch):
+    monkeypatch.setattr("app.modules.jira.client.httpx.AsyncClient", _epic_jira([EPIC_FIELD]))
+    _, sup_token, _ = await _create_and_login(client, manager_token, role="SUPERVISOR")
+    member_id, member_token, _ = await _create_and_login(client, sup_token, role="MEMBER")
+    saved = await client.put("/api/v1/jira/connection", json=_connection_body(), headers=_auth(manager_token))
+    assert saved.status_code == 200, saved.text
+    secret = saved.json()["webhook_secret"]
+    mapped = await client.put(
+        "/api/v1/jira/user-map",
+        json={"items": [{"jira_username": "jdoe", "remo_user_id": member_id}]},
+        headers=_auth(manager_token),
+    )
+    assert mapped.status_code == 200, mapped.text
+    # Webhook re-fetch fails from here on → the payload body is applied.
+    monkeypatch.setattr("app.modules.jira.client.httpx.AsyncClient", _PeopleJira)
+
+    issue = _issue("601", "RWMS-20", "Epic child", "jdoe")
+    issue["fields"]["customfield_10008"] = "RWMS-2"
+    created = await client.post(
+        "/api/v1/jira/webhook", params={"secret": secret}, json={"webhookEvent": "jira:issue_created", "issue": issue}
+    )
+    assert created.status_code == 200, created.text
+    rows = (await client.get("/api/v1/tasks", headers=_auth(member_token))).json()
+    assert rows[0]["epic_key"] == "RWMS-2"
+
+    # Only the epic changes → fingerprint differs → applied.
+    issue["fields"]["customfield_10008"] = "RWMS-3"
+    issue["fields"]["updated"] = "2026-11-19T11:00:00.000+0000"
+    updated = await client.post(
+        "/api/v1/jira/webhook", params={"secret": secret}, json={"webhookEvent": "jira:issue_updated", "issue": issue}
+    )
+    assert updated.status_code == 200, updated.text
+    rows = (await client.get("/api/v1/tasks", headers=_auth(member_token))).json()
+    assert rows[0]["epic_key"] == "RWMS-3"
+
+    # Epic removed in Jira → cleared locally.
+    issue["fields"]["customfield_10008"] = None
+    issue["fields"]["updated"] = "2026-11-19T12:00:00.000+0000"
+    await client.post(
+        "/api/v1/jira/webhook", params={"secret": secret}, json={"webhookEvent": "jira:issue_updated", "issue": issue}
+    )
+    rows = (await client.get("/api/v1/tasks", headers=_auth(member_token))).json()
+    assert rows[0]["epic_key"] is None
+
+
+async def test_jira_client_requests_extra_fields():
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/rest/api/2/field":
+            return httpx.Response(200, json=[EPIC_FIELD])
+        if request.url.path == "/rest/api/2/issue/ABC-1":
+            seen.append(request.url.params.get("fields"))
+            return httpx.Response(200, json={"id": "1", "key": "ABC-1", "fields": {}})
+        if request.url.path == "/rest/api/2/search":
+            seen.append(",".join(json.loads(request.content.decode())["fields"]))
+            return httpx.Response(200, json={"issues": []})
+        return httpx.Response(404, json={})
+
+    transport = httpx.MockTransport(handler)
+    async with JiraClient(
+        "https://jira.example", "bearer", "pat", transport=transport, extra_fields=["customfield_10008"]
+    ) as client:
+        assert await client.fields() == [EPIC_FIELD]
+        await client.get_issue("ABC-1")
+        await client.search("project = ABC")
+    assert all("customfield_10008" in fields for fields in seen) and len(seen) == 2

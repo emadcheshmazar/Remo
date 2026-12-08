@@ -50,7 +50,7 @@ export function SSEProvider({ userId }: Props) {
       es?.close()
       setConnected(false)
     }
-  }, [userId])
+  }, [userId, setConnected, applySnapshot, updateStatus, setIncomingPing, setPingResult])
 
   return null
 }

@@ -50,6 +50,20 @@ class TaskApproval:
     ALL = (pending, approved)
 
 
+_EPIC_KEY_RE = re.compile(r"[A-Z][A-Z0-9]+-\d+")
+
+
+def normalize_epic_key(value: str | None) -> str | None:
+    if value is None:
+        return None
+    value = value.strip().upper()
+    if not value:
+        return None
+    if not _EPIC_KEY_RE.fullmatch(value):
+        raise ValueError("Invalid epic key")
+    return value
+
+
 class TaskCreate(BaseModel):
     title: str
     # Sprint keeps estimate+due required; urgent template allows omitting them.
@@ -64,8 +78,11 @@ class TaskCreate(BaseModel):
     recurrence_until: Date | None = None
     parent_task_id: uuid.UUID | None = None
     repo_name: str | None = None
+    epic_key: str | None = None
     # If true, skip backlog gate (manager/supervisor creating ready work).
     auto_approve: bool = False
+    # If true, keep the task as an author-private draft (no Jira push until published).
+    draft: bool = False
     # Empty list = needs supervisor/manager assignment (inbox).
     # Multiple ids = one task per person (meeting rule).
     assignee_ids: list[uuid.UUID] = Field(default_factory=list)
@@ -133,6 +150,11 @@ class TaskCreate(BaseModel):
         value = value.strip()
         return value[:200] or None
 
+    @field_validator("epic_key")
+    @classmethod
+    def epic_key_ok(cls, value: str | None) -> str | None:
+        return normalize_epic_key(value)
+
     @model_validator(mode="after")
     def sprint_requires_estimate_and_due(self) -> "TaskCreate":
         if self.task_type == TaskType.sprint:
@@ -156,6 +178,7 @@ class TaskUpdate(BaseModel):
     recurrence_until: Date | None = None
     parent_task_id: uuid.UUID | None = None
     repo_name: str | None = None
+    epic_key: str | None = None
     assignee_ids: list[uuid.UUID] | None = None
     label_ids: list[uuid.UUID] | None = None
 
@@ -222,6 +245,11 @@ class TaskUpdate(BaseModel):
             return value
         value = value.strip()
         return value[:200] or None
+
+    @field_validator("epic_key")
+    @classmethod
+    def epic_key_ok(cls, value: str | None) -> str | None:
+        return normalize_epic_key(value)
 
 
 class TransitionRequest(BaseModel):
@@ -344,6 +372,10 @@ class TaskRead(BaseModel):
     source: str
     jira_issue_key: str | None = None
     jira_sync_status: str
+    is_draft: bool = False
+    epic_key: str | None = None
+    import_source: str | None = None
+    missing_fields: list[str] = Field(default_factory=list)
     jira_sync_error: str | None = None
     jira_url: str | None = None
     jira_status_id: str | None = None
@@ -367,6 +399,64 @@ class TaskDetail(TaskRead):
 
 class TaskCreateResult(BaseModel):
     tasks: list[TaskDetail]
+
+
+class ImportSkipped(BaseModel):
+    row: int
+    reason: str
+
+
+class ImportWarning(BaseModel):
+    row: int
+    field: str
+    message: str
+
+
+class ImportResult(BaseModel):
+    created: list[TaskRead]
+    skipped: list[ImportSkipped] = Field(default_factory=list)
+    warnings: list[ImportWarning] = Field(default_factory=list)
+
+
+MAX_BULK_ITEMS = 500
+
+# Fields a bulk item may empty by sending them as null.
+CLEARABLE_FIELDS = frozenset(
+    {"description", "epic_key", "estimate_minutes", "due_date", "repo_name", "reproduction_steps"}
+)
+
+
+class BulkUpdateItem(TaskUpdate):
+    id: uuid.UUID
+
+
+class BulkUpdateRequest(BaseModel):
+    items: list[BulkUpdateItem] = Field(max_length=MAX_BULK_ITEMS)
+
+
+class BulkIdsRequest(BaseModel):
+    ids: list[uuid.UUID] = Field(max_length=MAX_BULK_ITEMS)
+
+
+class BulkError(BaseModel):
+    id: uuid.UUID
+    message: str
+    missing_fields: list[str] = Field(default_factory=list)
+
+
+class BulkUpdateResult(BaseModel):
+    updated: list[TaskRead]
+    errors: list[BulkError] = Field(default_factory=list)
+
+
+class BulkPublishResult(BaseModel):
+    published: list[TaskRead]
+    errors: list[BulkError] = Field(default_factory=list)
+
+
+class BulkDiscardResult(BaseModel):
+    discarded: list[uuid.UUID]
+    errors: list[BulkError] = Field(default_factory=list)
 
 
 class UserBrief(BaseModel):

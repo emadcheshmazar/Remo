@@ -18,14 +18,24 @@ import httpx
 
 from app.modules.jira.mapper import ISSUE_FIELDS
 
-_FIELDS_QUERY = ",".join(ISSUE_FIELDS)
-_SPRINT_FIELDS_QUERY = ",".join([*ISSUE_FIELDS, "sprint"])
 
 
 class JiraError(Exception):
     def __init__(self, status_code: int, message: str):
         self.status_code = status_code
         super().__init__(message)
+
+
+def format_jira_transport_error(exc: BaseException, base_url: str) -> str:
+    """Turn httpx/network failures into a short message the UI can show."""
+    host = base_url.rstrip("/")
+    if isinstance(exc, httpx.TimeoutException):
+        return f"Timed out reaching {host} — Remo server cannot reach Jira (check Docker/firewall routing to Jira)"
+    if isinstance(exc, httpx.ConnectError):
+        return f"Cannot connect to {host} — Remo server cannot reach Jira (DNS/firewall/routing)"
+    if isinstance(exc, httpx.HTTPError):
+        return f"HTTP error talking to {host}: {exc}"
+    return f"Could not reach Jira at {host}: {type(exc).__name__}: {exc}"
 
 
 class JiraClient:
@@ -36,8 +46,12 @@ class JiraClient:
         secret: str,
         username: str | None = None,
         transport: httpx.AsyncBaseTransport | None = None,
+        extra_fields: list[str] | None = None,
+        timeout: float | httpx.Timeout | None = None,
     ):
         self.base_url = base_url.rstrip("/")
+        # Custom fields (e.g. Epic Link) to request on issue reads on top of ISSUE_FIELDS.
+        self._issue_fields = [*ISSUE_FIELDS, *[f for f in extra_fields or [] if f and f not in ISSUE_FIELDS]]
         headers = {"Accept": "application/json", "Content-Type": "application/json"}
         if auth_type == "basic":
             token = base64.b64encode(f"{username or ''}:{secret}".encode()).decode()
@@ -45,10 +59,16 @@ class JiraClient:
         else:
             # Jira Server/DC Personal Access Token — Authorization: Bearer <PAT>
             headers["Authorization"] = f"Bearer {secret}"
+        # Connect fails fast; read can take longer for heavy Agile endpoints.
+        resolved_timeout: float | httpx.Timeout
+        if timeout is None:
+            resolved_timeout = httpx.Timeout(30.0, connect=5.0)
+        else:
+            resolved_timeout = timeout
         self._client_kwargs: dict[str, Any] = {
             "base_url": self.base_url,
             "headers": headers,
-            "timeout": 30.0,
+            "timeout": resolved_timeout,
         }
         if transport is not None:
             self._client_kwargs["transport"] = transport
@@ -133,6 +153,11 @@ class JiraClient:
                 values.append(issue_type)
         return {"values": values, "total": len(values), "startAt": 0, "maxResults": len(values)}
 
+    async def fields(self) -> list[dict]:
+        # GET /rest/api/2/field — every system and custom field
+        data = await self._json_get("/rest/api/2/field")
+        return data if isinstance(data, list) else []
+
     async def priorities(self) -> list[dict]:
         data = await self._json_get("/rest/api/2/priority")
         return data or []
@@ -177,7 +202,7 @@ class JiraClient:
     async def sprint_issues(self, sprint_id: int, start_at: int = 0, max_results: int = 50) -> dict:
         return await self._json_get(
             f"/rest/agile/1.0/sprint/{int(sprint_id)}/issue",
-            params={"startAt": start_at, "maxResults": max_results, "fields": _SPRINT_FIELDS_QUERY},
+            params={"startAt": start_at, "maxResults": max_results, "fields": ",".join([*self._issue_fields, "sprint"])},
         )
 
     async def board_columns(self, board_id: int) -> list[dict]:
@@ -217,7 +242,7 @@ class JiraClient:
             "jql": jql,
             "startAt": start_at,
             "maxResults": max_results,
-            "fields": list(ISSUE_FIELDS),
+            "fields": list(self._issue_fields),
         }
         return self._json(await self._send("POST", "/rest/api/2/search", json=payload)) or {}
 
@@ -226,7 +251,7 @@ class JiraClient:
         encoded = quote(str(issue_id_or_key), safe="")
         return await self._json_get(
             f"/rest/api/2/issue/{encoded}",
-            params={"fields": _FIELDS_QUERY},
+            params={"fields": ",".join(self._issue_fields)},
         )
 
     async def create_issue(self, fields: dict) -> dict:

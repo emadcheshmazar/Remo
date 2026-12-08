@@ -38,7 +38,7 @@ export function UserTable({ title, creatableRoles }: Props) {
   })
   const [error, setError] = useState('')
   const [search, setSearch] = useState('')
-  const showSupervisorColumn = me?.role === 'MANAGER'
+  const showSupervisorColumn = me?.role === 'MANAGER' || me?.role === 'ADMIN'
   const tableColSpan = showSupervisorColumn ? 6 : 5
 
   const { data: users, isLoading } = useQuery({

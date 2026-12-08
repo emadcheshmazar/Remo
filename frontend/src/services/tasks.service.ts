@@ -1,5 +1,21 @@
 import api from './api'
-import type { TaskAttachment, TaskDetail, TaskItem, TaskLabel, TaskPriority, TaskRecurrence, TaskType, UserBrief } from '@/types'
+import type {
+  BulkDiscardResult,
+  BulkError,
+  BulkPublishResult,
+  BulkUpdateResult,
+  ImportResult,
+  TaskAttachment,
+  TaskDetail,
+  TaskItem,
+  TaskLabel,
+  TaskPriority,
+  TaskRecurrence,
+  TaskType,
+  UserBrief,
+} from '@/types'
+
+export type { BulkError }
 
 export interface TaskListParams {
   scope?: 'mine' | 'team' | 'inbox'
@@ -10,12 +26,17 @@ export interface TaskListParams {
   pipeline?: 'backlog' | 'approved'
   label_id?: string
   unsynced?: boolean
+  drafts?: boolean
   needs_assignment?: boolean
   parent_task_id?: string
   roots_only?: boolean
   assignee_id?: string
   q?: string
+  page?: number
+  page_size?: number
 }
+
+export interface TaskPageResult { items: TaskItem[]; total: number }
 
 export interface TaskWriteBody {
   title: string
@@ -30,13 +51,26 @@ export interface TaskWriteBody {
   recurrence_until?: string | null
   parent_task_id?: string | null
   repo_name?: string | null
+  epic_key?: string | null
   auto_approve?: boolean
+  draft?: boolean
   assignee_ids?: string[]
   label_ids?: string[]
 }
 
 export interface TaskCreateResult {
   tasks: TaskDetail[]
+}
+
+export type BulkUpdateItem = { id: string } & Partial<TaskWriteBody>
+
+function saveBlob(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob)
+  const anchor = document.createElement('a')
+  anchor.href = url
+  anchor.download = filename
+  anchor.click()
+  URL.revokeObjectURL(url)
 }
 
 export const tasksService = {
@@ -57,6 +91,9 @@ export const tasksService = {
 
   cancel: (id: string) =>
     api.delete<TaskDetail>(`/api/v1/tasks/${id}`),
+
+  publish: (id: string) =>
+    api.post<TaskDetail>(`/api/v1/tasks/${id}/publish`),
 
   retrySync: (id: string) =>
     api.post<TaskDetail>(`/api/v1/tasks/${id}/sync/retry`),
@@ -82,15 +119,35 @@ export const tasksService = {
   deleteAttachment: (attachmentId: string) =>
     api.delete(`/api/v1/tasks/attachments/${attachmentId}`),
 
+  fetchAttachmentBlob: (attachmentId: string) =>
+    api
+      .get<Blob>(`/api/v1/tasks/attachments/${attachmentId}/file`, { responseType: 'blob' })
+      .then((r) => r.data),
+
   downloadAttachment: async (attachmentId: string, filename: string) => {
     const response = await api.get(`/api/v1/tasks/attachments/${attachmentId}/file`, {
       responseType: 'blob',
     })
-    const url = URL.createObjectURL(response.data)
-    const anchor = document.createElement('a')
-    anchor.href = url
-    anchor.download = filename
-    anchor.click()
-    URL.revokeObjectURL(url)
+    saveBlob(response.data, filename)
   },
+
+  importExcel: (file: File) => {
+    const form = new FormData()
+    form.append('file', file, file.name)
+    return api.post<ImportResult>('/api/v1/tasks/import', form)
+  },
+
+  downloadTemplate: async () => {
+    const response = await api.get<Blob>('/api/v1/tasks/import/template', { responseType: 'blob' })
+    saveBlob(response.data, 'remo-task-template.xlsx')
+  },
+
+  bulkUpdate: (items: BulkUpdateItem[]) =>
+    api.patch<BulkUpdateResult>('/api/v1/tasks/bulk', { items }),
+
+  bulkPublish: (ids: string[]) =>
+    api.post<BulkPublishResult>('/api/v1/tasks/bulk/publish', { ids }),
+
+  bulkDiscard: (ids: string[]) =>
+    api.post<BulkDiscardResult>('/api/v1/tasks/bulk/discard', { ids }),
 }

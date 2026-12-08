@@ -323,3 +323,120 @@ async def test_urgent_hot_bug_fields_and_recurrence(client, manager_token):
     assert len(children) == 1
     assert children[0]["recurrence"] == "daily"
     assert children[0]["reproduction_steps"].startswith("1. Open")
+
+
+async def test_drafts_are_private_and_not_synced(client, manager_token):
+    sup_id, sup_token, _ = await _create_and_login(client, manager_token, role="SUPERVISOR")
+    other_sup_id, other_sup_token, _ = await _create_and_login(client, manager_token, role="SUPERVISOR")
+    member_id, member_token, _ = await _create_and_login(client, sup_token, role="MEMBER")
+
+    created = await client.post("/api/v1/tasks", json=_task_body(draft=True), headers=_auth(member_token))
+    assert created.status_code == 201, created.text
+    draft = _created(created)[0]
+    assert draft["is_draft"] is True
+    assert draft["jira_sync_status"] == "draft"
+    assert draft["approval_status"] == "approved"
+
+    for token in (sup_token, manager_token):
+        listed = await client.get("/api/v1/tasks", params={"scope": "team"}, headers=_auth(token))
+        assert listed.status_code == 200
+        assert draft["id"] not in {row["id"] for row in listed.json()}
+    hidden = await client.get(f"/api/v1/tasks/{draft['id']}", headers=_auth(manager_token))
+    assert hidden.status_code == 404
+
+    # Unassigned supervisor draft stays out of everyone else's inbox.
+    inbox_draft = await client.post("/api/v1/tasks", json=_task_body(draft=True), headers=_auth(sup_token))
+    assert inbox_draft.status_code == 201, inbox_draft.text
+    inbox_id = _created(inbox_draft)[0]["id"]
+    for token in (other_sup_token, manager_token):
+        inbox = await client.get("/api/v1/tasks", params={"scope": "inbox"}, headers=_auth(token))
+        assert inbox.status_code == 200
+        assert inbox_id not in {row["id"] for row in inbox.json()}
+
+    normal = await client.post("/api/v1/tasks", json=_task_body(title="Live"), headers=_auth(member_token))
+    assert normal.status_code == 201
+    mine_drafts = await client.get("/api/v1/tasks", params={"scope": "mine", "drafts": "true"}, headers=_auth(member_token))
+    assert mine_drafts.status_code == 200
+    assert [row["id"] for row in mine_drafts.json()] == [draft["id"]]
+
+    edited = await client.patch(f"/api/v1/tasks/{draft['id']}", json={"title": "Edited"}, headers=_auth(member_token))
+    assert edited.status_code == 200, edited.text
+    assert edited.json()["title"] == "Edited"
+    assert edited.json()["jira_sync_status"] == "draft"
+
+    moved = await client.post(
+        f"/api/v1/tasks/{draft['id']}/transition", json={"status": "done"}, headers=_auth(member_token)
+    )
+    assert moved.status_code == 422
+    assert moved.json()["detail"] == "Publish the draft first"
+    approved = await client.post(f"/api/v1/tasks/{inbox_id}/approve", headers=_auth(sup_token))
+    assert approved.status_code == 422
+
+
+async def test_publish_draft(client, manager_token):
+    _, sup_token, _ = await _create_and_login(client, manager_token, role="SUPERVISOR")
+    _, member_token, _ = await _create_and_login(client, sup_token, role="MEMBER")
+    created = await client.post("/api/v1/tasks", json=_task_body(draft=True), headers=_auth(member_token))
+    draft_id = _created(created)[0]["id"]
+
+    foreign = await client.post(f"/api/v1/tasks/{draft_id}/publish", headers=_auth(sup_token))
+    assert foreign.status_code == 404
+
+    published = await client.post(f"/api/v1/tasks/{draft_id}/publish", headers=_auth(member_token))
+    assert published.status_code == 200, published.text
+    body = published.json()
+    assert body["is_draft"] is False
+    assert body["approval_status"] == "approved"
+    assert body["jira_sync_status"] == "not_configured"
+    assert any(event["action"] == "published" for event in body["events"])
+
+    visible = await client.get(f"/api/v1/tasks/{draft_id}", headers=_auth(sup_token))
+    assert visible.status_code == 200
+
+    again = await client.post(f"/api/v1/tasks/{draft_id}/publish", headers=_auth(member_token))
+    assert again.status_code == 422
+    assert again.json()["detail"] == "Task is not a draft"
+
+
+async def test_draft_review_fixes(client, manager_token):
+    sup_id, sup_token, _ = await _create_and_login(client, manager_token, role="SUPERVISOR")
+    member_id, member_token, _ = await _create_and_login(client, sup_token, role="MEMBER")
+
+    parent = await client.post("/api/v1/tasks", json=_task_body(title="Parent"), headers=_auth(member_token))
+    parent_id = _created(parent)[0]["id"]
+
+    # A draft subtask under a live parent must not leak to the supervisor.
+    child = await client.post(
+        "/api/v1/tasks", json=_task_body(title="Secret child", draft=True, parent_task_id=parent_id),
+        headers=_auth(member_token),
+    )
+    assert child.status_code == 201, child.text
+    child_id = _created(child)[0]["id"]
+    seen = await client.get(f"/api/v1/tasks/{parent_id}", headers=_auth(sup_token))
+    assert child_id not in {row["id"] for row in seen.json()["children"]}
+    own = await client.get(f"/api/v1/tasks/{parent_id}", headers=_auth(member_token))
+    assert child_id in {row["id"] for row in own.json()["children"]}
+
+    # A draft cannot be a parent.
+    draft = await client.post("/api/v1/tasks", json=_task_body(title="Draft parent", draft=True), headers=_auth(member_token))
+    draft_id = _created(draft)[0]["id"]
+    under = await client.post("/api/v1/tasks", json=_task_body(parent_task_id=draft_id), headers=_auth(member_token))
+    assert under.status_code == 422
+    moved = await client.patch(f"/api/v1/tasks/{parent_id}", json={"parent_task_id": draft_id}, headers=_auth(member_token))
+    assert moved.status_code == 422
+
+    # The author can discard a draft.
+    discarded = await client.delete(f"/api/v1/tasks/{draft_id}", headers=_auth(member_token))
+    assert discarded.status_code == 200, discarded.text
+    assert discarded.json()["status"] == "cancelled"
+    assert discarded.json()["jira_sync_status"] == "draft"
+
+    # Supervisor's auto-approve choice survives draft → publish.
+    sup_draft = await client.post(
+        "/api/v1/tasks", json=_task_body(draft=True, auto_approve=True, assignee_ids=[member_id]),
+        headers=_auth(sup_token),
+    )
+    sup_draft_id = _created(sup_draft)[0]["id"]
+    published = await client.post(f"/api/v1/tasks/{sup_draft_id}/publish", headers=_auth(sup_token))
+    assert published.status_code == 200, published.text
+    assert published.json()["approval_status"] == "approved"

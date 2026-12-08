@@ -1,18 +1,11 @@
 import type { Metadata } from 'next'
-import { IBM_Plex_Sans, Sora } from 'next/font/google'
+import { Vazirmatn } from 'next/font/google'
 import { AppVersion } from '@/components/AppVersion'
 import { Providers } from './providers'
 import './globals.css'
 
-const display = Sora({
-  subsets: ['latin'],
-  variable: '--font-display',
-  display: 'swap',
-})
-
-const sans = IBM_Plex_Sans({
-  subsets: ['latin'],
-  weight: ['400', '500', '600', '700'],
+const vazir = Vazirmatn({
+  subsets: ['arabic', 'latin'],
   variable: '--font-sans',
   display: 'swap',
 })
@@ -28,7 +21,7 @@ export default function RootLayout({
   children: React.ReactNode
 }) {
   return (
-    <html lang="fa" className={`${display.variable} ${sans.variable}`}>
+    <html lang="fa" className={vazir.variable}>
       <body>
         <Providers>{children}</Providers>
         <AppVersion />

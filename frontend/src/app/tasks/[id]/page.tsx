@@ -13,6 +13,8 @@ import { jiraService } from '@/services/jira.service'
 import { useT } from '@/hooks/useT'
 import { PRIORITY_KEY, formatDue, formatEstimate, statusClass, statusText } from '@/components/tasks/taskUi'
 import { useToastStore } from '@/store/toast.store'
+import { VoiceRecorder, recordingToFile } from '@/components/voice/VoiceRecorder'
+import { VoiceNotePlayer } from '@/components/voice/VoiceNotePlayer'
 
 export default function TaskDetailPage() {
   const { id } = useParams<{ id: string }>()
@@ -78,6 +80,14 @@ export default function TaskDetailPage() {
       qc.invalidateQueries({ queryKey: ['task', id] })
       qc.invalidateQueries({ queryKey: ['tasks'] })
       useToastStore.getState().push(t('task_updated'), 'success')
+    },
+  })
+  const publish = useMutation({
+    mutationFn: () => tasksService.publish(id),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['task', id] })
+      qc.invalidateQueries({ queryKey: ['tasks'] })
+      useToastStore.getState().push(t('task_published'), 'success')
     },
   })
 
@@ -211,19 +221,35 @@ export default function TaskDetailPage() {
                   </label>
                 )}
               </div>
+              {data.can_edit && (
+                <VoiceRecorder
+                  className="mb-3"
+                  onSend={async (rec) => {
+                    await tasksService.uploadAttachment(id, recordingToFile(rec))
+                    await qc.invalidateQueries({ queryKey: ['task', id] })
+                  }}
+                />
+              )}
               {(data.attachments?.length || 0) === 0 ? (
                 <p className="text-xs text-ink-400">—</p>
               ) : (
                 <ul className="space-y-2">
                   {data.attachments.map((att) => (
                     <li key={att.id} className="flex items-center justify-between gap-2 rounded-xl bg-ink-50/80 px-3 py-2 dark:bg-ink-950/40">
-                      <button
-                        type="button"
-                        onClick={() => tasksService.downloadAttachment(att.id, att.filename)}
-                        className="text-sm text-accent-700 hover:underline truncate text-start dark:text-accent-300"
-                      >
-                        {att.kind}: {att.filename}
-                      </button>
+                      {att.kind === 'audio' ? (
+                        <VoiceNotePlayer
+                          load={() => tasksService.fetchAttachmentBlob(att.id)}
+                          className="flex-1"
+                        />
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => tasksService.downloadAttachment(att.id, att.filename)}
+                          className="text-sm text-accent-700 hover:underline truncate text-start dark:text-accent-300"
+                        >
+                          {att.kind}: {att.filename}
+                        </button>
+                      )}
                       {data.can_edit && (
                         <button
                           className="text-xs text-heat-600"
@@ -276,8 +302,9 @@ export default function TaskDetailPage() {
           <aside className="space-y-4 lg:sticky lg:top-20 self-start">
             <div className="remo-panel p-4 space-y-3">
               <h2 className="text-[11px] uppercase tracking-wide text-ink-400">{t('task_status')}</h2>
+              {data.is_draft && <p className="text-xs text-ink-500">{t('task_draft_hint')}</p>}
               <div className="flex flex-wrap gap-1.5">
-                {data.can_edit && transitionColumns.map((status) => (
+                {data.can_edit && !data.is_draft && transitionColumns.map((status) => (
                   <button
                     key={status}
                     disabled={(data.board_column || data.status) === status || transition.isPending}
@@ -291,7 +318,12 @@ export default function TaskDetailPage() {
             </div>
 
             <div className="remo-panel p-4 space-y-2">
-              {data.can_approve && data.approval_status !== 'approved' && (
+              {data.is_draft && (
+                <button onClick={() => publish.mutate()} disabled={publish.isPending} className="remo-btn-primary w-full">
+                  {t('task_publish')}
+                </button>
+              )}
+              {data.can_approve && !data.is_draft && data.approval_status !== 'approved' && (
                 <button
                   onClick={() => approve.mutate(true)}
                   disabled={approve.isPending || data.needs_assignment}
@@ -300,12 +332,12 @@ export default function TaskDetailPage() {
                   {t('task_approve')}
                 </button>
               )}
-              {data.can_approve && data.approval_status === 'approved' && (
+              {data.can_approve && !data.is_draft && data.approval_status === 'approved' && (
                 <button onClick={() => approve.mutate(false)} disabled={approve.isPending} className="remo-btn-secondary w-full">
                   {t('task_revoke_approval')}
                 </button>
               )}
-              {data.can_edit && !data.parent_task_id && (
+              {data.can_edit && !data.is_draft && !data.parent_task_id && (
                 <button onClick={() => setSubtaskOpen(true)} className="remo-btn-secondary w-full">
                   {t('task_add_subtask')}
                 </button>
@@ -315,7 +347,7 @@ export default function TaskDetailPage() {
                   {t('task_edit')}
                 </button>
               )}
-              {data.can_retry_sync && data.jira_sync_status !== 'synced' && (
+              {data.can_retry_sync && !data.is_draft && data.jira_sync_status !== 'synced' && (
                 <button onClick={() => retry.mutate()} className="remo-btn-secondary w-full text-amber-700">
                   {t('task_retry_sync')}
                 </button>

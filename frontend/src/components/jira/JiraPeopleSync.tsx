@@ -7,6 +7,14 @@ import { useToastStore } from '@/store/toast.store'
 import { useT } from '@/hooks/useT'
 import type { UserBrief } from '@/types'
 
+function TrashIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+      <path d="M2 4h12M5.333 4V2.667A1.333 1.333 0 0 1 6.667 1.333h2.666A1.333 1.333 0 0 1 10.667 2.667V4m2 0v9.333A1.333 1.333 0 0 1 11.333 14.667H4.667A1.333 1.333 0 0 1 3.333 13.333V4h9.334z" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round"/>
+    </svg>
+  )
+}
+
 interface Props {
   projectKey?: string
   remoUsers: UserBrief[]
@@ -25,6 +33,22 @@ const STATUS_STYLE: Record<JiraPersonPreview['status'], string> = {
   mapped: 'bg-emerald-50 text-emerald-800 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-200 dark:border-emerald-800',
 }
 
+function downloadTempPasswordsCsv(items: { username: string; password: string }[]) {
+  const escape = (value: string) => `"${value.replace(/"/g, '""')}"`
+  const lines = [
+    'id,password',
+    ...items.map((item) => `${escape(item.username)},${escape(item.password)}`),
+  ]
+  const blob = new Blob([`\uFEFF${lines.join('\n')}\n`], { type: 'text/csv;charset=utf-8' })
+  const url = URL.createObjectURL(blob)
+  const anchor = document.createElement('a')
+  const stamp = new Date().toISOString().slice(0, 10)
+  anchor.href = url
+  anchor.download = `remo-temp-passwords-${stamp}.csv`
+  anchor.click()
+  URL.revokeObjectURL(url)
+}
+
 export function JiraPeopleSync({ projectKey, remoUsers }: Props) {
   const t = useT()
   const qc = useQueryClient()
@@ -34,6 +58,8 @@ export function JiraPeopleSync({ projectKey, remoUsers }: Props) {
   const [defaultRole, setDefaultRole] = useState<'MEMBER' | 'SUPERVISOR'>('MEMBER')
   const [defaultSupervisor, setDefaultSupervisor] = useState('')
   const [passwords, setPasswords] = useState<{ username: string; password: string }[]>([])
+  const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null)
+  const [bulkDeleteConfirm, setBulkDeleteConfirm] = useState(false)
 
   const supervisors = useMemo(
     () => remoUsers.filter((user) => user.role === 'SUPERVISOR'),
@@ -54,6 +80,49 @@ export function JiraPeopleSync({ projectKey, remoUsers }: Props) {
       )
       setLoaded(true)
       useToastStore.getState().push(t('jira_people_loaded'), 'success')
+    },
+    onError: (err) => useToastStore.getState().push(String(err)),
+  })
+
+  const deleteUser = useMutation({
+    mutationFn: (remo_user_id: string) => jiraService.deleteUsers([remo_user_id]),
+    onSuccess: (_, remo_user_id) => {
+      qc.invalidateQueries({ queryKey: ['jira-remo-users'] })
+      qc.invalidateQueries({ queryKey: ['users'] })
+      setDeleteConfirmId(null)
+      useToastStore.getState().push(t('jira_users_deleted'), 'success')
+      setRows((prev) => prev.map((row) =>
+        row.remo_user_id === remo_user_id
+          ? { ...row, status: 'unmatched' as const, remo_user_id: '', remo_full_name: null, remo_username: null }
+          : row
+      ))
+    },
+    onError: (err) => useToastStore.getState().push(String(err)),
+  })
+
+  const deleteUsers = useMutation({
+    mutationFn: () => {
+      const ids = rows
+        .filter((row) => row.selected && row.remo_user_id)
+        .map((row) => row.remo_user_id!)
+      return jiraService.deleteUsers(ids)
+    },
+    onSuccess: (res) => {
+      qc.invalidateQueries({ queryKey: ['jira-remo-users'] })
+      qc.invalidateQueries({ queryKey: ['users'] })
+      setBulkDeleteConfirm(false)
+      const deletedIds = new Set(
+        rows.filter((row) => row.selected && row.remo_user_id).map((row) => row.remo_user_id!)
+      )
+      setRows((prev) => prev.map((row) =>
+        row.selected && row.remo_user_id && deletedIds.has(row.remo_user_id)
+          ? { ...row, status: 'unmatched' as const, remo_user_id: '', remo_full_name: null, remo_username: null, selected: false }
+          : row
+      ))
+      useToastStore.getState().push(
+        `${t('jira_users_deleted')}: ${res.data.deleted}`,
+        'success',
+      )
     },
     onError: (err) => useToastStore.getState().push(String(err)),
   })
@@ -198,6 +267,7 @@ export function JiraPeopleSync({ projectKey, remoUsers }: Props) {
                   <th className="px-3 py-2 text-start font-medium">{t('team')}</th>
                   <th className="px-3 py-2 text-start font-medium">{t('role')}</th>
                   <th className="px-3 py-2 text-start font-medium">{t('supervisor')}</th>
+                  <th className="w-16 px-3 py-2" />
                 </tr>
               </thead>
               <tbody>
@@ -222,27 +292,28 @@ export function JiraPeopleSync({ projectKey, remoUsers }: Props) {
                       <span className={`remo-chip border ${STATUS_STYLE[row.status]}`}>
                         {row.status === 'unmatched' ? t('jira_people_new') : row.status === 'conflict' ? t('jira_people_conflict') : t('jira_people_mapped')}
                       </span>
-                      {row.status === 'unmatched' && row.suggested_username && (
+                      {row.status === 'unmatched' && !row.remo_user_id && row.suggested_username && (
                         <div className="remo-hint mt-1">{t('jira_people_will_create')}: {row.suggested_username}</div>
+                      )}
+                      {row.status === 'unmatched' && row.remo_user_id && (
+                        <div className="remo-hint mt-1">{t('jira_people_linked')}</div>
                       )}
                     </td>
                     <td className="px-3 py-2">
-                      {(row.status === 'conflict' || row.status === 'mapped') ? (
-                        <select
-                          value={row.remo_user_id}
-                          onChange={(e) => setRows((prev) => prev.map((item) => (
-                            item.jira_username === row.jira_username ? { ...item, remo_user_id: e.target.value } : item
-                          )))}
-                          className="remo-input !py-1 text-xs"
-                        >
-                          <option value="">—</option>
-                          {remoUsers.map((user) => (
-                            <option key={user.id} value={user.id}>{user.full_name}</option>
-                          ))}
-                        </select>
-                      ) : (
-                        <span className="text-xs text-ink-400">—</span>
-                      )}
+                      <select
+                        value={row.remo_user_id}
+                        onChange={(e) => setRows((prev) => prev.map((item) => (
+                          item.jira_username === row.jira_username ? { ...item, remo_user_id: e.target.value } : item
+                        )))}
+                        className="remo-input !py-1 text-xs"
+                      >
+                        <option value="">
+                          {row.status === 'unmatched' ? t('jira_people_will_create_new') : '—'}
+                        </option>
+                        {remoUsers.map((user) => (
+                          <option key={user.id} value={user.id}>{user.full_name} ({user.username})</option>
+                        ))}
+                      </select>
                     </td>
                     <td className="px-3 py-2">
                       <select
@@ -274,6 +345,38 @@ export function JiraPeopleSync({ projectKey, remoUsers }: Props) {
                         <span className="text-xs text-ink-400">—</span>
                       )}
                     </td>
+                    <td className="px-3 py-2 text-end">
+                      {row.remo_user_id && (
+                        deleteConfirmId === row.remo_user_id ? (
+                          <div className="flex items-center justify-end gap-1">
+                            <button
+                              type="button"
+                              onClick={() => deleteUser.mutate(row.remo_user_id!)}
+                              disabled={deleteUser.isPending}
+                              className="rounded px-1.5 py-0.5 text-[11px] font-medium text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/40"
+                            >
+                              {t('confirm')}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setDeleteConfirmId(null)}
+                              className="rounded px-1.5 py-0.5 text-[11px] text-ink-400 hover:bg-ink-100 dark:hover:bg-ink-800"
+                            >
+                              ✕
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setDeleteConfirmId(row.remo_user_id!)}
+                            className="rounded p-1 text-ink-300 hover:text-red-500 dark:text-ink-600 dark:hover:text-red-400"
+                            title={t('delete')}
+                          >
+                            <TrashIcon />
+                          </button>
+                        )
+                      )}
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -284,14 +387,50 @@ export function JiraPeopleSync({ projectKey, remoUsers }: Props) {
             <p className="remo-hint">
               {selectedCount} {t('jira_people_selected')}
             </p>
-            <button
-              type="button"
-              disabled={selectedCount < 1 || importPeople.isPending}
-              onClick={() => importPeople.mutate()}
-              className="remo-btn-primary"
-            >
-              {importPeople.isPending ? t('saving') : t('jira_people_import')}
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              {(() => {
+                const deletableCount = rows.filter((r) => r.selected && r.remo_user_id).length
+                if (deletableCount < 1) return null
+                return bulkDeleteConfirm ? (
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs text-ink-500 dark:text-ink-400">
+                      {deletableCount} {t('jira_people_selected')} — {t('confirm')}?
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => deleteUsers.mutate()}
+                      disabled={deleteUsers.isPending}
+                      className="remo-btn-ghost text-xs text-red-600 dark:text-red-400"
+                    >
+                      {deleteUsers.isPending ? t('loading') : t('delete')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setBulkDeleteConfirm(false)}
+                      className="remo-btn-ghost text-xs"
+                    >
+                      {t('cancel')}
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setBulkDeleteConfirm(true)}
+                    className="remo-btn-ghost text-xs text-red-600 dark:text-red-400"
+                  >
+                    {t('jira_delete_users')}
+                  </button>
+                )
+              })()}
+              <button
+                type="button"
+                disabled={selectedCount < 1 || importPeople.isPending}
+                onClick={() => importPeople.mutate()}
+                className="remo-btn-primary"
+              >
+                {importPeople.isPending ? t('saving') : t('jira_people_import')}
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -312,13 +451,22 @@ export function JiraPeopleSync({ projectKey, remoUsers }: Props) {
                 </li>
               ))}
             </ul>
-            <button
-              type="button"
-              onClick={() => setPasswords([])}
-              className="remo-btn-primary mt-4 w-full"
-            >
-              {t('close')}
-            </button>
+            <div className="mt-4 flex gap-2">
+              <button
+                type="button"
+                onClick={() => downloadTempPasswordsCsv(passwords)}
+                className="remo-btn-ghost flex-1"
+              >
+                {t('jira_people_temp_download')}
+              </button>
+              <button
+                type="button"
+                onClick={() => setPasswords([])}
+                className="remo-btn-primary flex-1"
+              >
+                {t('close')}
+              </button>
+            </div>
           </div>
         </div>
       )}
