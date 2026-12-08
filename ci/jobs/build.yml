@@ -37,9 +37,10 @@ build:images:
         . deploy/production.env
       fi
       set +a
+  # daria/docker defaults to /bin/sh — use bash for arrays / [[ ]]
   script:
     - |
-      set -eu
+      bash -euo pipefail <<'SCRIPT'
       # Validate compose files before build
       cat > /tmp/compose.env <<'EOF'
       POSTGRES_USER=rwms
@@ -55,8 +56,7 @@ build:images:
       IMAGE_TAG=ci
       EOF
       docker compose -f compose/app.yml --env-file /tmp/compose.env config -q
-    - |
-      set -eu
+
       P="$CI_REGISTRY/$REGISTRY_NAMESPACE/$PROJECT_NAME"
       TAG="${CI_COMMIT_TAG:-sha-$CI_COMMIT_SHORT_SHA}"
       API_URL="${NEXT_PUBLIC_API_URL:-http://localhost:8080}"
@@ -123,5 +123,6 @@ build:images:
       docker push "$P-frontend:$CHANNEL_TAG"
 
       echo "Built $P-backend:$TAG / $P-frontend:$TAG (channel=$CHANNEL_TAG)"
+      SCRIPT
   after_script:
     - docker logout "$CI_REGISTRY" >/dev/null 2>&1 || true
