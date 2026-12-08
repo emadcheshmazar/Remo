@@ -13,6 +13,8 @@ import { jiraService } from '@/services/jira.service'
 import { useT } from '@/hooks/useT'
 import { PRIORITY_KEY, formatDue, formatEstimate, statusClass, statusText } from '@/components/tasks/taskUi'
 import { useToastStore } from '@/store/toast.store'
+import { VoiceRecorder, recordingToFile } from '@/components/voice/VoiceRecorder'
+import { VoiceNotePlayer } from '@/components/voice/VoiceNotePlayer'
 
 export default function TaskDetailPage() {
   const { id } = useParams<{ id: string }>()
@@ -219,19 +221,35 @@ export default function TaskDetailPage() {
                   </label>
                 )}
               </div>
+              {data.can_edit && (
+                <VoiceRecorder
+                  className="mb-3"
+                  onSend={async (rec) => {
+                    await tasksService.uploadAttachment(id, recordingToFile(rec))
+                    await qc.invalidateQueries({ queryKey: ['task', id] })
+                  }}
+                />
+              )}
               {(data.attachments?.length || 0) === 0 ? (
                 <p className="text-xs text-ink-400">—</p>
               ) : (
                 <ul className="space-y-2">
                   {data.attachments.map((att) => (
                     <li key={att.id} className="flex items-center justify-between gap-2 rounded-xl bg-ink-50/80 px-3 py-2 dark:bg-ink-950/40">
-                      <button
-                        type="button"
-                        onClick={() => tasksService.downloadAttachment(att.id, att.filename)}
-                        className="text-sm text-accent-700 hover:underline truncate text-start dark:text-accent-300"
-                      >
-                        {att.kind}: {att.filename}
-                      </button>
+                      {att.kind === 'audio' ? (
+                        <VoiceNotePlayer
+                          load={() => tasksService.fetchAttachmentBlob(att.id)}
+                          className="flex-1"
+                        />
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => tasksService.downloadAttachment(att.id, att.filename)}
+                          className="text-sm text-accent-700 hover:underline truncate text-start dark:text-accent-300"
+                        >
+                          {att.kind}: {att.filename}
+                        </button>
+                      )}
                       {data.can_edit && (
                         <button
                           className="text-xs text-heat-600"

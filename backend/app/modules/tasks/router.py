@@ -1,16 +1,24 @@
+import asyncio
+import json
 import uuid
 from typing import Literal
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
-from fastapi.responses import FileResponse, Response
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_session
-from app.core.uploads import absolute_path
+from app.core.uploads import MAX_UPLOAD_BYTES, absolute_path, classify_kind, safe_filename
+from app.core.config import settings
 from app.modules.tasks.excel import build_template
 from app.modules.tasks.schema import (
     ApprovalRequest,
     AttachmentRead,
+    BulkDiscardResult,
+    BulkIdsRequest,
+    BulkPublishResult,
+    BulkUpdateRequest,
+    BulkUpdateResult,
     ImportResult,
     LabelCreate,
     LabelRead,
@@ -24,6 +32,7 @@ from app.modules.tasks.schema import (
     UserBrief,
 )
 from app.modules.tasks.service import TaskService
+from app.modules.tasks.voice_ai import build_context, process_voice, sse
 from app.shared.dependencies import get_current_user
 
 router = APIRouter(tags=["tasks"])
@@ -56,11 +65,14 @@ async def list_tasks(
     assignee_id: uuid.UUID | None = None,
     q: str | None = None,
     drafts: bool = False,
+    page: int = Query(1, ge=1),
+    page_size: int = Query(25, ge=1, le=200),
+    response: Response = None,
     current_user: dict = Depends(get_current_user),
     svc: TaskService = Depends(_svc),
 ):
     actor_id, role = _actor(current_user)
-    return await svc.list_tasks(
+    items, total = await svc.list_tasks(
         actor_id,
         role,
         scope=scope,
@@ -77,7 +89,12 @@ async def list_tasks(
         assignee_id=assignee_id,
         q=q,
         drafts=drafts,
+        page=page,
+        page_size=page_size,
     )
+    if response is not None:
+        response.headers['X-Total-Count'] = str(total)
+    return items
 
 
 @router.get("/tasks/assignable-users", response_model=list[UserBrief])
@@ -111,6 +128,38 @@ async def import_tasks(
     if len(data) > MAX_IMPORT_BYTES:
         raise HTTPException(status_code=413, detail="File is larger than 5 MB")
     return await svc.import_excel(data, actor_id, role)
+
+
+# Bulk routes must stay above every `/tasks/{task_id}` route, or "bulk" is
+# parsed as a task id (422).
+@router.patch("/tasks/bulk", response_model=BulkUpdateResult)
+async def bulk_update_tasks(
+    body: BulkUpdateRequest,
+    current_user: dict = Depends(get_current_user),
+    svc: TaskService = Depends(_svc),
+):
+    actor_id, role = _actor(current_user)
+    return await svc.bulk_update(body.items, actor_id, role)
+
+
+@router.post("/tasks/bulk/publish", response_model=BulkPublishResult)
+async def bulk_publish_tasks(
+    body: BulkIdsRequest,
+    current_user: dict = Depends(get_current_user),
+    svc: TaskService = Depends(_svc),
+):
+    actor_id, role = _actor(current_user)
+    return await svc.bulk_publish(body.ids, actor_id, role)
+
+
+@router.post("/tasks/bulk/discard", response_model=BulkDiscardResult)
+async def bulk_discard_tasks(
+    body: BulkIdsRequest,
+    current_user: dict = Depends(get_current_user),
+    svc: TaskService = Depends(_svc),
+):
+    actor_id, role = _actor(current_user)
+    return await svc.bulk_discard(body.ids, actor_id, role)
 
 
 @router.post("/tasks", response_model=TaskCreateResult, status_code=201)
@@ -268,3 +317,67 @@ async def delete_label(
 ):
     actor_id, role = _actor(current_user)
     await svc.delete_label(label_id, actor_id, role)
+
+
+@router.post("/task-voice-drafts")
+async def voice_draft(
+    request: Request,
+    file: UploadFile = File(...),
+    context: str = Form(default="{}"),
+    current_user: dict = Depends(get_current_user),
+):
+    """Turn a voice note into a task draft, streaming progress as SSE.
+
+    Nothing is saved: the client pre-fills its form from the `draft` event and
+    attaches the audio itself when the task is created.
+    """
+    _, role = _actor(current_user)
+    audio = await file.read()
+    if not audio:
+        raise HTTPException(status_code=400, detail="Empty file")
+    max_mb = settings.VOICE_AI_MAX_AUDIO_MB  # TaskMaker's own limit
+    if len(audio) > max_mb * 1024 * 1024:
+        raise HTTPException(status_code=413, detail=f"File is too large (max {max_mb}MB)")
+    filename = safe_filename(file.filename or "voice.webm")
+    if classify_kind(file.content_type, filename) != "audio":
+        raise HTTPException(status_code=415, detail="Not an audio file")
+    try:
+        client_context = json.loads(context or "{}")
+    except json.JSONDecodeError:
+        client_context = {}
+    ctx = build_context(role, client_context if isinstance(client_context, dict) else {})
+    content_type = file.content_type or "audio/webm"
+
+    async def stream():
+        # Pump provider events through a queue so we can send keepalives while
+        # the AI call is in flight (proxies drop idle connections).
+        queue: asyncio.Queue[dict | None] = asyncio.Queue()
+
+        async def pump():
+            try:
+                async for event in process_voice(audio, filename, content_type, ctx):
+                    await queue.put(event)
+            finally:
+                await queue.put(None)
+
+        worker = asyncio.create_task(pump())
+        try:
+            while True:
+                try:
+                    event = await asyncio.wait_for(queue.get(), timeout=10)
+                except asyncio.TimeoutError:
+                    if await request.is_disconnected():
+                        break
+                    yield ": keepalive\n\n"
+                    continue
+                if event is None:
+                    break
+                yield sse(event)
+        finally:
+            worker.cancel()
+
+    return StreamingResponse(
+        stream(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )

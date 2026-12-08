@@ -18,8 +18,6 @@ import httpx
 
 from app.modules.jira.mapper import ISSUE_FIELDS
 
-_FIELDS_QUERY = ",".join(ISSUE_FIELDS)
-_SPRINT_FIELDS_QUERY = ",".join([*ISSUE_FIELDS, "sprint"])
 
 
 class JiraError(Exception):
@@ -36,8 +34,11 @@ class JiraClient:
         secret: str,
         username: str | None = None,
         transport: httpx.AsyncBaseTransport | None = None,
+        extra_fields: list[str] | None = None,
     ):
         self.base_url = base_url.rstrip("/")
+        # Custom fields (e.g. Epic Link) to request on issue reads on top of ISSUE_FIELDS.
+        self._issue_fields = [*ISSUE_FIELDS, *[f for f in extra_fields or [] if f and f not in ISSUE_FIELDS]]
         headers = {"Accept": "application/json", "Content-Type": "application/json"}
         if auth_type == "basic":
             token = base64.b64encode(f"{username or ''}:{secret}".encode()).decode()
@@ -133,6 +134,11 @@ class JiraClient:
                 values.append(issue_type)
         return {"values": values, "total": len(values), "startAt": 0, "maxResults": len(values)}
 
+    async def fields(self) -> list[dict]:
+        # GET /rest/api/2/field — every system and custom field
+        data = await self._json_get("/rest/api/2/field")
+        return data if isinstance(data, list) else []
+
     async def priorities(self) -> list[dict]:
         data = await self._json_get("/rest/api/2/priority")
         return data or []
@@ -177,7 +183,7 @@ class JiraClient:
     async def sprint_issues(self, sprint_id: int, start_at: int = 0, max_results: int = 50) -> dict:
         return await self._json_get(
             f"/rest/agile/1.0/sprint/{int(sprint_id)}/issue",
-            params={"startAt": start_at, "maxResults": max_results, "fields": _SPRINT_FIELDS_QUERY},
+            params={"startAt": start_at, "maxResults": max_results, "fields": ",".join([*self._issue_fields, "sprint"])},
         )
 
     async def board_columns(self, board_id: int) -> list[dict]:
@@ -217,7 +223,7 @@ class JiraClient:
             "jql": jql,
             "startAt": start_at,
             "maxResults": max_results,
-            "fields": list(ISSUE_FIELDS),
+            "fields": list(self._issue_fields),
         }
         return self._json(await self._send("POST", "/rest/api/2/search", json=payload)) or {}
 
@@ -226,7 +232,7 @@ class JiraClient:
         encoded = quote(str(issue_id_or_key), safe="")
         return await self._json_get(
             f"/rest/api/2/issue/{encoded}",
-            params={"fields": _FIELDS_QUERY},
+            params={"fields": ",".join(self._issue_fields)},
         )
 
     async def create_issue(self, fields: dict) -> dict:

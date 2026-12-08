@@ -41,8 +41,8 @@ const config: Config = {
         },
       },
       fontFamily: {
-        display: ['var(--font-display)', 'Segoe UI', 'Tahoma', 'sans-serif'],
-        sans: ['var(--font-sans)', 'Segoe UI', 'Tahoma', 'sans-serif'],
+        display: ['var(--font-sans)', 'Vazirmatn', 'Tahoma', 'sans-serif'],
+        sans: ['var(--font-sans)', 'Vazirmatn', 'Tahoma', 'sans-serif'],
       },
       boxShadow: {
         soft: '0 1px 2px rgba(26,34,41,0.04), 0 8px 24px rgba(26,34,41,0.06)',
@@ -63,10 +63,15 @@ const config: Config = {
           '0%': { opacity: '0', transform: 'translateX(8px)' },
           '100%': { opacity: '1', transform: 'translateX(0)' },
         },
+        indeterminate: {
+          '0%': { transform: 'translateX(-100%)' },
+          '100%': { transform: 'translateX(300%)' },
+        },
       },
       animation: {
         'fade-up': 'fade-up 0.35s ease-out both',
         'nav-in': 'nav-in 0.25s ease-out both',
+        indeterminate: 'indeterminate 1.4s ease-in-out infinite',
       },
     },
   },

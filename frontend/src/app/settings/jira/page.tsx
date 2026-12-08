@@ -47,6 +47,7 @@ export default function JiraSettingsPage() {
   })
   const [mapRows, setMapRows] = useState<Omit<JiraUserMap, 'id'>[]>([])
   const [testMessage, setTestMessage] = useState('')
+  const [disconnectConfirm, setDisconnectConfirm] = useState(false)
   const [projectOptions, setProjectOptions] = useState<{ key: string; name: string }[]>([])
   const [boardOptions, setBoardOptions] = useState<JiraBoard[]>([])
 
@@ -207,6 +208,15 @@ export default function JiraSettingsPage() {
     mutationFn: () => jiraService.registerWebhook(),
     onSuccess: () => useToastStore.getState().push(t('jira_register_webhook'), 'success'),
   })
+  const disconnect = useMutation({
+    mutationFn: () => jiraService.disconnect(),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['jira-connection'] })
+      qc.invalidateQueries({ queryKey: ['jira-user-map'] })
+      setDisconnectConfirm(false)
+      useToastStore.getState().push(t('jira_disconnected'), 'success')
+    },
+  })
 
   if (!hydrated || !user || (user.role !== 'ADMIN' && user.role !== 'MANAGER')) return null
 
@@ -322,9 +332,37 @@ export default function JiraSettingsPage() {
               ))}
             </select>
           )}
-          <div className="flex flex-wrap gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button onClick={() => save.mutate()} disabled={save.isPending || !project} className="remo-btn-primary">{t('jira_save')}</button>
             <button onClick={() => test.mutate()} disabled={test.isPending} className="remo-btn-secondary">{t('jira_test')}</button>
+            {conn && (
+              <div className="ms-auto flex items-center gap-2">
+                {disconnectConfirm ? (
+                  <>
+                    <span className="text-xs text-ink-500 dark:text-ink-400">{t('jira_disconnect_confirm')}</span>
+                    <button
+                      type="button"
+                      onClick={() => disconnect.mutate()}
+                      disabled={disconnect.isPending}
+                      className="remo-btn-ghost text-xs text-red-600 dark:text-red-400"
+                    >
+                      {disconnect.isPending ? t('loading') : t('confirm')}
+                    </button>
+                    <button type="button" onClick={() => setDisconnectConfirm(false)} className="remo-btn-ghost text-xs">
+                      {t('cancel')}
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setDisconnectConfirm(true)}
+                    className="remo-btn-ghost text-xs text-red-600 dark:text-red-400"
+                  >
+                    {t('jira_disconnect')}
+                  </button>
+                )}
+              </div>
+            )}
           </div>
           {testMessage && <p className="text-xs text-emerald-600">{testMessage}</p>}
         </section>

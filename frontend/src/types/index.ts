@@ -209,6 +209,9 @@ export interface TaskItem {
   jira_issue_key: string | null
   jira_sync_status: JiraSyncStatus
   is_draft: boolean
+  epic_key: string | null
+  import_source: string | null
+  missing_fields: string[]
   jira_sync_error: string | null
   jira_url: string | null
   jira_status_id: string | null
@@ -236,6 +239,44 @@ export interface TaskEvent {
 
 export interface TaskDetail extends TaskItem {
   events: TaskEvent[]
+}
+
+export interface ImportSkipped {
+  row: number
+  reason: string
+}
+
+export interface ImportWarning {
+  row: number
+  field: string
+  message: string
+}
+
+export interface ImportResult {
+  created: TaskItem[]
+  skipped: ImportSkipped[]
+  warnings: ImportWarning[]
+}
+
+export interface BulkError {
+  id: string
+  message: string
+  missing_fields: string[]
+}
+
+export interface BulkUpdateResult {
+  updated: TaskItem[]
+  errors: BulkError[]
+}
+
+export interface BulkPublishResult {
+  published: TaskItem[]
+  errors: BulkError[]
+}
+
+export interface BulkDiscardResult {
+  discarded: string[]
+  errors: BulkError[]
 }
 
 export interface UserBrief {

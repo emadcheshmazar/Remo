@@ -34,6 +34,7 @@ interface Props {
   onToggleAdvanced: () => void
   onClear: () => void
   onNew: () => void
+  onImport?: () => void
   onPull?: () => void
   pulling?: boolean
   activeFilterCount: number
@@ -52,6 +53,7 @@ export function TaskToolbar({
   onToggleAdvanced,
   onClear,
   onNew,
+  onImport,
   onPull,
   pulling,
   activeFilterCount,
@@ -86,6 +88,11 @@ export function TaskToolbar({
               {t('task_board')}
             </button>
           </div>
+          {onImport && (
+            <button type="button" onClick={onImport} className="remo-btn-secondary">
+              ⇪ {t('task_import_excel')}
+            </button>
+          )}
           <button type="button" onClick={onNew} className="remo-btn-primary">
             + {t('new_task')}
           </button>

@@ -344,3 +344,175 @@ async def test_template_download(client, manager_token):
 
     rows = parse_workbook(response.content)
     assert len(rows) == 1
+
+
+# ---------------------------------------------------------------------------
+# Bulk save, publish, discard
+# ---------------------------------------------------------------------------
+
+
+async def _sheet_draft(client, token, **overrides):
+    response = await client.post("/api/v1/tasks", json=_body(draft=True, **overrides), headers=_auth(token))
+    assert response.status_code == 201, response.text
+    return response.json()["tasks"][0]
+
+
+async def test_bulk_routes_not_shadowed(client, manager_token):
+    draft = await _sheet_draft(client, manager_token)
+    patched = await client.patch(
+        "/api/v1/tasks/bulk", json={"items": [{"id": draft["id"], "title": "Renamed"}]}, headers=_auth(manager_token)
+    )
+    assert patched.status_code == 200, patched.text
+    assert patched.json()["updated"][0]["title"] == "Renamed"
+    published = await client.post("/api/v1/tasks/bulk/publish", json={"ids": []}, headers=_auth(manager_token))
+    assert published.status_code == 200, published.text
+    assert published.json() == {"published": [], "errors": []}
+    discarded = await client.post("/api/v1/tasks/bulk/discard", json={"ids": []}, headers=_auth(manager_token))
+    assert discarded.status_code == 200, discarded.text
+    assert discarded.json() == {"discarded": [], "errors": []}
+
+
+async def test_bulk_rejects_too_many_items(client, manager_token):
+    ids = [str(uuid.uuid4()) for _ in range(501)]
+    response = await client.post("/api/v1/tasks/bulk/publish", json={"ids": ids}, headers=_auth(manager_token))
+    assert response.status_code == 422
+
+
+async def test_bulk_update_mixed(client, manager_token):
+    _, sup_a, _ = await _user(client, manager_token, "SUPERVISOR")
+    _, sup_b, _ = await _user(client, manager_token, "SUPERVISOR")
+    one = await _sheet_draft(client, sup_a, title="One")
+    two = await _sheet_draft(client, sup_a, title="Two")
+    foreign = await _sheet_draft(client, sup_b, title="Foreign")
+    response = await client.patch(
+        "/api/v1/tasks/bulk",
+        json={
+            "items": [
+                {"id": one["id"], "title": "One edited", "estimate_minutes": 45},
+                {"id": foreign["id"], "title": "Hijacked"},
+                {"id": two["id"], "description": "Now described"},
+            ]
+        },
+        headers=_auth(sup_a),
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert len(body["updated"]) == 2
+    by_id = {task["id"]: task for task in body["updated"]}
+    assert by_id[one["id"]]["title"] == "One edited"
+    assert by_id[one["id"]]["estimate_minutes"] == 45
+    assert by_id[two["id"]]["description"] == "Now described"
+    assert all(task["is_draft"] is True for task in body["updated"])
+    assert all(task["jira_sync_status"] == "draft" for task in body["updated"])
+    assert len(body["errors"]) == 1
+    assert body["errors"][0]["id"] == foreign["id"]
+    assert body["errors"][0]["message"] == "Task not found"
+    assert body["errors"][0]["missing_fields"] == []
+    still = await client.get(f"/api/v1/tasks/{foreign['id']}", headers=_auth(sup_b))
+    assert still.json()["title"] == "Foreign"
+
+
+async def test_bulk_update_failure_does_not_leak(client, manager_token, member):
+    _, sup_token, _ = await _user(client, manager_token, "SUPERVISOR")
+    draft = await _sheet_draft(client, sup_token, title="Stays")
+    # The title is applied before the assignee check fails, so it must be rolled back.
+    response = await client.patch(
+        "/api/v1/tasks/bulk",
+        json={"items": [{"id": draft["id"], "title": "Changed", "assignee_ids": [str(member.id)]}]},
+        headers=_auth(sup_token),
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["updated"] == []
+    assert response.json()["errors"][0]["message"] == "Assignee is outside your team"
+    fresh = await client.get(f"/api/v1/tasks/{draft['id']}", headers=_auth(sup_token))
+    assert fresh.json()["title"] == "Stays"
+
+
+async def test_bulk_update_clears_field(client, manager_token):
+    _, sup_token, _ = await _user(client, manager_token, "SUPERVISOR")
+    row = {"summary": "Clear me", "epic": "PROJ-3", "estimate": "1h", "description": "d", "due_date": date(2026, 12, 30)}
+    imported = await _import(client, sup_token, _xlsx([row]))
+    task = imported.json()["created"][0]
+    assert task["epic_key"] == "PROJ-3"
+
+    kept = await client.patch(
+        "/api/v1/tasks/bulk", json={"items": [{"id": task["id"], "title": "New"}]}, headers=_auth(sup_token)
+    )
+    assert kept.status_code == 200, kept.text
+    updated = kept.json()["updated"][0]
+    assert updated["title"] == "New"
+    assert updated["epic_key"] == "PROJ-3"
+    assert updated["estimate_minutes"] == 60
+
+    cleared = await client.patch(
+        "/api/v1/tasks/bulk",
+        json={
+            "items": [
+                {"id": task["id"], "epic_key": None, "estimate_minutes": None, "due_date": None, "description": None}
+            ]
+        },
+        headers=_auth(sup_token),
+    )
+    assert cleared.status_code == 200, cleared.text
+    updated = cleared.json()["updated"][0]
+    assert updated["epic_key"] is None
+    assert updated["estimate_minutes"] is None
+    assert updated["due_date"] is None
+    assert updated["description"] is None
+    assert {"description", "epic", "estimate", "due_date"} <= set(updated["missing_fields"])
+    assert updated["title"] == "New"
+
+
+async def test_single_patch_keeps_null_semantics(client, manager_token):
+    created = await client.post("/api/v1/tasks", json=_body(), headers=_auth(manager_token))
+    task = created.json()["tasks"][0]
+    response = await client.patch(
+        f"/api/v1/tasks/{task['id']}", json={"estimate_minutes": None}, headers=_auth(manager_token)
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["estimate_minutes"] == 60
+
+
+async def test_bulk_publish_mixed(client, manager_token):
+    _, sup_token, _ = await _user(client, manager_token, "SUPERVISOR")
+    _, _, member_name = await _user(client, sup_token, "MEMBER")
+    imported = await _import(client, sup_token, _xlsx([_full("Complete", member_name), {"summary": "Incomplete"}]))
+    created = imported.json()["created"]
+    complete = _by_title(created, "Complete")[0]
+    incomplete = _by_title(created, "Incomplete")[0]
+    response = await client.post(
+        "/api/v1/tasks/bulk/publish", json={"ids": [complete["id"], incomplete["id"]]}, headers=_auth(sup_token)
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert [task["id"] for task in body["published"]] == [complete["id"]]
+    assert body["published"][0]["is_draft"] is False
+    assert body["published"][0]["jira_sync_status"] != "draft"
+    assert len(body["errors"]) == 1
+    error = body["errors"][0]
+    assert error["id"] == incomplete["id"]
+    assert error["message"] == "Missing required fields"
+    assert error["missing_fields"] == ["description", "assignee", "epic", "estimate", "due_date"]
+    still = await client.get(f"/api/v1/tasks/{incomplete['id']}", headers=_auth(sup_token))
+    assert still.json()["is_draft"] is True
+
+
+async def test_bulk_discard(client, manager_token):
+    draft = await _sheet_draft(client, manager_token, title="Throw away")
+    created = await client.post("/api/v1/tasks", json=_body(title="Published"), headers=_auth(manager_token))
+    published = created.json()["tasks"][0]
+    missing = str(uuid.uuid4())
+    response = await client.post(
+        "/api/v1/tasks/bulk/discard",
+        json={"ids": [draft["id"], published["id"], missing]},
+        headers=_auth(manager_token),
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["discarded"] == [draft["id"]]
+    errors = {error["id"]: error["message"] for error in body["errors"]}
+    assert errors == {published["id"]: "Not a draft", missing: "Task not found"}
+    gone = await client.get(f"/api/v1/tasks/{draft['id']}", headers=_auth(manager_token))
+    assert gone.json()["status"] == "cancelled"
+    kept = await client.get(f"/api/v1/tasks/{published['id']}", headers=_auth(manager_token))
+    assert kept.json()["status"] == "todo"

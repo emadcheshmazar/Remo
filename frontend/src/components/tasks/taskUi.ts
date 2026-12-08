@@ -62,6 +62,31 @@ export function formatEstimate(minutes: number | null): string {
   return `${mins}m`
 }
 
+const ESTIMATE_UNIT_MINUTES: Record<string, number> = { w: 5 * 8 * 60, d: 8 * 60, h: 60, m: 1 }
+
+/** Parses Jira-style estimates ("2h 30m", "1d", "1w 2d") into minutes, using
+ * an 8h day and 5d week like the backend. A bare number means minutes.
+ * Returns null for empty or unparsable text. */
+export function parseEstimate(text: string): number | null {
+  const value = text
+    .trim()
+    .toLowerCase()
+    .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
+  if (!value) return null
+  if (/^\d+(\.\d+)?$/.test(value)) {
+    const minutes = Math.round(Number(value))
+    return minutes > 0 ? minutes : null
+  }
+  const compact = value.replace(/\s+/g, '')
+  if (!/^(\d+(\.\d+)?[wdhm])+$/.test(compact)) return null
+  let total = 0
+  for (const match of compact.matchAll(/(\d+(?:\.\d+)?)([wdhm])/g)) {
+    total += Number(match[1]) * ESTIMATE_UNIT_MINUTES[match[2]]
+  }
+  const minutes = Math.round(total)
+  return minutes > 0 ? minutes : null
+}
+
 export function formatDue(iso: string | null): string {
   if (!iso) return '—'
   const [jy, jm, jd] = isoToJalali(iso.slice(0, 10))

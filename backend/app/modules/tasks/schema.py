@@ -418,6 +418,47 @@ class ImportResult(BaseModel):
     warnings: list[ImportWarning] = Field(default_factory=list)
 
 
+MAX_BULK_ITEMS = 500
+
+# Fields a bulk item may empty by sending them as null.
+CLEARABLE_FIELDS = frozenset(
+    {"description", "epic_key", "estimate_minutes", "due_date", "repo_name", "reproduction_steps"}
+)
+
+
+class BulkUpdateItem(TaskUpdate):
+    id: uuid.UUID
+
+
+class BulkUpdateRequest(BaseModel):
+    items: list[BulkUpdateItem] = Field(max_length=MAX_BULK_ITEMS)
+
+
+class BulkIdsRequest(BaseModel):
+    ids: list[uuid.UUID] = Field(max_length=MAX_BULK_ITEMS)
+
+
+class BulkError(BaseModel):
+    id: uuid.UUID
+    message: str
+    missing_fields: list[str] = Field(default_factory=list)
+
+
+class BulkUpdateResult(BaseModel):
+    updated: list[TaskRead]
+    errors: list[BulkError] = Field(default_factory=list)
+
+
+class BulkPublishResult(BaseModel):
+    published: list[TaskRead]
+    errors: list[BulkError] = Field(default_factory=list)
+
+
+class BulkDiscardResult(BaseModel):
+    discarded: list[uuid.UUID]
+    errors: list[BulkError] = Field(default_factory=list)
+
+
 class UserBrief(BaseModel):
     id: uuid.UUID
     username: str

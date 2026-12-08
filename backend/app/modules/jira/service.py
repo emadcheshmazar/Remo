@@ -1,3 +1,4 @@
+import logging
 import re
 import secrets
 import uuid
@@ -11,7 +12,7 @@ from app.core.config import settings
 from app.core.crypto import decrypt_secret, encrypt_secret
 from app.core.security import hash_password
 from app.modules.jira.client import JiraClient, JiraError
-from app.modules.jira.mapper import normalize_status_map
+from app.modules.jira.mapper import find_epic_link_field, normalize_status_map
 from app.modules.jira.model import JiraConnection, JiraSyncJob, JiraUserMap
 from app.modules.jira.sync import get_connection, link_unmapped
 from app.modules.tasks.schema import (
@@ -30,6 +31,9 @@ from app.modules.users.model import User
 from app.modules.users.repository import UserRepository
 from app.modules.users.schema import normalize_username
 from app.shared.roles import UserRole
+
+
+logger = logging.getLogger(__name__)
 
 
 def _now() -> datetime:
@@ -132,9 +136,23 @@ class JiraSettingsService:
             conn.updated_at = now
         if conn.board_id:
             await self._sync_board_columns(conn)
+        await self._discover_epic_field(conn)
         await self.session.commit()
         await self.session.refresh(conn)
         return self._read(conn, await self._error_count())
+
+    async def _discover_epic_field(self, conn: JiraConnection) -> None:
+        """Best effort: cache the Epic Link field id; pushes retry lazily if this fails."""
+        try:
+            async with JiraClient(
+                conn.base_url, conn.auth_type, decrypt_secret(conn.secret_encrypted), conn.username
+            ) as client:
+                field_id = find_epic_link_field(await client.fields())
+        except Exception:
+            logger.info("Jira Epic Link field discovery skipped on connection save", exc_info=True)
+            return
+        if field_id:
+            conn.epic_link_field_id = field_id
 
     async def _sync_board_columns(self, conn: JiraConnection) -> None:
         if not conn.board_id:
@@ -573,6 +591,41 @@ class JiraSettingsService:
             )
             for row in result.scalars().all()
         ]
+
+    async def disconnect(self) -> None:
+        conn = await get_connection(self.session)
+        if conn is None:
+            raise HTTPException(status_code=404, detail="Jira is not configured")
+        await self.session.delete(conn)
+        await self.session.commit()
+
+    async def delete_users(
+        self,
+        user_ids: list[uuid.UUID],
+        actor_id: uuid.UUID,
+        actor_role: str,
+    ) -> dict:
+        from app.shared.scope import resolve_owned_user
+        from app.shared.roles import MANAGEABLE_ROLES
+
+        deleted = skipped = 0
+        for uid in user_ids:
+            try:
+                user = await resolve_owned_user(self.users, actor_id, actor_role, uid)
+                if user.role not in MANAGEABLE_ROLES.get(actor_role, []):
+                    skipped += 1
+                    continue
+                await self.session.delete(user)
+                deleted += 1
+            except HTTPException:
+                skipped += 1
+        result = await self.session.execute(
+            select(JiraUserMap).where(JiraUserMap.remo_user_id.in_(user_ids))
+        )
+        for row in result.scalars().all():
+            row.remo_user_id = None
+        await self.session.commit()
+        return {"deleted": deleted, "skipped": skipped}
 
     async def register_webhook(self, callback_url: str | None) -> dict:
         conn = await get_connection(self.session)

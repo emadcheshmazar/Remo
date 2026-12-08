@@ -1,3 +1,4 @@
+import asyncio
 import uuid
 from datetime import date, datetime, timedelta, timezone
 
@@ -13,6 +14,11 @@ from app.modules.tasks.repository import TaskRepository
 from app.modules.tasks.schema import (
     AssigneeRead,
     AttachmentRead,
+    BulkDiscardResult,
+    BulkError,
+    BulkPublishResult,
+    BulkUpdateItem,
+    BulkUpdateResult,
     ImportResult,
     ImportSkipped,
     ImportWarning,
@@ -37,6 +43,22 @@ from app.modules.users.model import User
 from app.modules.users.repository import UserRepository
 from app.shared.dates import current_ets_bounds, tehran_today, tehran_week_bounds
 from app.shared.roles import UserRole
+
+
+CLEARABLE_FIELDS = frozenset(
+    {"description", "epic_key", "estimate_minutes", "due_date", "repo_name", "reproduction_steps"}
+)
+
+
+def _bulk_error(task_id: uuid.UUID, exc: HTTPException) -> BulkError:
+    detail = exc.detail
+    if isinstance(detail, dict):
+        return BulkError(
+            id=task_id,
+            message=str(detail.get("message", "Error")),
+            missing_fields=list(detail.get("missing_fields", [])),
+        )
+    return BulkError(id=task_id, message=str(detail))
 
 
 def _now() -> datetime:
@@ -322,7 +344,9 @@ class TaskService:
         assignee_id: uuid.UUID | None,
         q: str | None,
         drafts: bool = False,
-    ) -> list[TaskRead]:
+        page: int = 1,
+        page_size: int = 25,
+    ) -> tuple[list[TaskRead], int]:
         self._reject_admin(actor_role)
         if scope == "inbox" and actor_role not in (UserRole.MANAGER, UserRole.SUPERVISOR):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Inbox is for supervisors")
@@ -347,7 +371,7 @@ class TaskService:
         include_org = actor_role == UserRole.MANAGER
         org_id = await self._org_id(actor_id, actor_role)
         inbox_only = True if scope == "inbox" else needs_assignment
-        tasks = await self.repo.list_visible(
+        tasks, total = await self.repo.list_visible(
             viewer_ids,
             org_manager_id=org_id,
             include_org=include_org,
@@ -369,11 +393,13 @@ class TaskService:
             assignee_id=assignee_id,
             q=q,
             drafts=drafts,
+            page=page,
+            page_size=page_size,
         )
         if due == "today":
             tasks = [task for task in tasks if task.status != "cancelled"]
         presented = await self._present_many(tasks, actor_id, actor_role)
-        return presented  # type: ignore[return-value]
+        return presented, total  # type: ignore[return-value]
 
     async def get_task(self, task_id: uuid.UUID, actor_id: uuid.UUID, actor_role: str) -> TaskDetail:
         task = await self._require_visible(task_id, actor_id, actor_role)
@@ -575,7 +601,7 @@ class TaskService:
     async def import_excel(self, data: bytes, actor_id: uuid.UUID, actor_role: str) -> ImportResult:
         self._reject_admin(actor_role)
         try:
-            rows = parse_workbook(data)
+            rows = await asyncio.to_thread(parse_workbook, data)
         except ExcelFormatError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -691,7 +717,12 @@ class TaskService:
         return ImportResult(created=created, skipped=skipped, warnings=warnings)
 
     async def update_task(
-        self, task_id: uuid.UUID, data: TaskUpdate, actor_id: uuid.UUID, actor_role: str
+        self,
+        task_id: uuid.UUID,
+        data: TaskUpdate,
+        actor_id: uuid.UUID,
+        actor_role: str,
+        clear: frozenset[str] = frozenset(),
     ) -> TaskDetail:
         task = await self._require_visible(task_id, actor_id, actor_role)
         org_id = task.org_manager_id or await self._org_id(actor_id, actor_role)
@@ -780,6 +811,11 @@ class TaskService:
                             raise HTTPException(status_code=422, detail="Cannot nest under a child task")
                 changes.append(f"parent → {new_parent}")
                 task.parent_task_id = new_parent
+
+        for field in sorted(clear & CLEARABLE_FIELDS):
+            if getattr(task, field) is not None:
+                changes.append(f"{field} cleared")
+                setattr(task, field, None)
 
         task.updated_at = _now()
         task.sync_origin = "remo"
@@ -959,6 +995,8 @@ class TaskService:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only the author can publish")
         if not task.is_draft:
             raise HTTPException(status_code=422, detail="Task is not a draft")
+        if task.status == "cancelled":
+            raise HTTPException(status_code=422, detail="Draft was discarded")
         assignee_count = len(await self.repo.assignees_for([task.id]))
         missing = self._missing_fields(task, assignee_count)
         if missing:
@@ -976,6 +1014,52 @@ class TaskService:
 
         await schedule_push(self.session, task.id, "push_create")
         return await self.get_task(task.id, actor_id, actor_role)
+
+    async def bulk_update(
+        self, items: list[BulkUpdateItem], actor_id: uuid.UUID, actor_role: str
+    ) -> BulkUpdateResult:
+        updated: list[TaskRead] = []
+        errors: list[BulkError] = []
+        for item in items:
+            clear = frozenset(
+                f for f in item.model_fields_set if f in CLEARABLE_FIELDS and getattr(item, f) is None
+            )
+            try:
+                updated.append(await self.update_task(item.id, item, actor_id, actor_role, clear=clear))
+            except HTTPException as exc:
+                await self.session.rollback()
+                errors.append(_bulk_error(item.id, exc))
+        return BulkUpdateResult(updated=updated, errors=errors)
+
+    async def bulk_publish(
+        self, ids: list[uuid.UUID], actor_id: uuid.UUID, actor_role: str
+    ) -> BulkPublishResult:
+        published: list[TaskRead] = []
+        errors: list[BulkError] = []
+        for task_id in dict.fromkeys(ids):
+            try:
+                published.append(await self.publish(task_id, actor_id, actor_role))
+            except HTTPException as exc:
+                await self.session.rollback()
+                errors.append(_bulk_error(task_id, exc))
+        return BulkPublishResult(published=published, errors=errors)
+
+    async def bulk_discard(
+        self, ids: list[uuid.UUID], actor_id: uuid.UUID, actor_role: str
+    ) -> BulkDiscardResult:
+        discarded: list[uuid.UUID] = []
+        errors: list[BulkError] = []
+        for task_id in dict.fromkeys(ids):
+            try:
+                task = await self._require_visible(task_id, actor_id, actor_role)
+                if not task.is_draft:
+                    raise HTTPException(status_code=422, detail="Not a draft")
+                await self.cancel(task_id, actor_id, actor_role)
+                discarded.append(task_id)
+            except HTTPException as exc:
+                await self.session.rollback()
+                errors.append(_bulk_error(task_id, exc))
+        return BulkDiscardResult(discarded=discarded, errors=errors)
 
     async def retry_sync(self, task_id: uuid.UUID, actor_id: uuid.UUID, actor_role: str) -> TaskDetail:
         if actor_role not in (UserRole.MANAGER, UserRole.SUPERVISOR):

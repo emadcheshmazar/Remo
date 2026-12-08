@@ -13,9 +13,11 @@ from app.core.config import settings
 from app.core.crypto import decrypt_secret
 from app.modules.jira.client import JiraClient, JiraError
 from app.modules.jira.mapper import (
+    epic_key_from_jira,
     extract_reproduction,
     extract_screenshot_url,
     extract_task_id,
+    find_epic_link_field,
     is_remo_marker,
     issue_url,
     jira_estimate_to_minutes,
@@ -57,6 +59,55 @@ def _client_for(conn: JiraConnection) -> JiraClient:
         conn.auth_type,
         decrypt_secret(conn.secret_encrypted),
         conn.username,
+        extra_fields=[conn.epic_link_field_id] if conn.epic_link_field_id else None,
+    )
+
+
+async def ensure_epic_field(session: AsyncSession, conn: JiraConnection, client: JiraClient) -> str | None:
+    """Cached Epic Link field id, discovered via `GET /rest/api/2/field` when unknown.
+
+    Stored on the connection; the caller's commit persists it. Jira errors -> None.
+    """
+    if conn.epic_link_field_id:
+        return conn.epic_link_field_id
+    try:
+        field_id = find_epic_link_field(await client.fields())
+    except JiraError as exc:
+        logger.info("Jira Epic Link field discovery failed: %s", exc)
+        return None
+    if field_id:
+        conn.epic_link_field_id = field_id
+    return field_id
+
+
+def _epic_skipped(session: AsyncSession, task: Task, reason: str) -> None:
+    TaskRepository(session).add_event(task.id, "epic_skipped", f"{task.epic_key}: {reason}"[:500], None)
+
+
+async def _epic_field_for(
+    session: AsyncSession, task: Task, conn: JiraConnection, client: JiraClient, *, update: bool
+) -> str | None:
+    """Field id to write the epic into, or None. Sub-tasks inherit the epic in Jira: never sent.
+
+    A create only discovers the field when the task has an epic; an update also uses a
+    cached id to clear an epic removed in Remo.
+    """
+    if task.parent_task_id is not None:
+        return None
+    if not task.epic_key:
+        return conn.epic_link_field_id if update else None
+    field_id = await ensure_epic_field(session, conn, client)
+    if field_id is None:
+        _epic_skipped(session, task, "Epic Link field not found in Jira")
+    return field_id
+
+
+def _is_epic_field_error(exc: JiraError, epic_field_id: str | None, fields: dict) -> bool:
+    return (
+        bool(epic_field_id)
+        and epic_field_id in fields
+        and exc.status_code == 400
+        and str(epic_field_id) in str(exc)
     )
 
 
@@ -138,7 +189,9 @@ async def _people(session: AsyncSession, task: Task) -> tuple[list[User], list[s
     return ordered, labels
 
 
-async def _fields(session: AsyncSession, task: Task, conn: JiraConnection) -> tuple[dict, str | None]:
+async def _fields(
+    session: AsyncSession, task: Task, conn: JiraConnection, epic_field_id: str | None = None
+) -> tuple[dict, str | None]:
     people, label_titles = await _people(session, task)
     primary = people[0] if people else None
     extra_names = [await _jira_username(session, user) for user in people[1:]]
@@ -186,6 +239,9 @@ async def _fields(session: AsyncSession, task: Task, conn: JiraConnection) -> tu
     estimate = minutes_to_jira(task.estimate_minutes)
     if estimate:
         fields["timetracking"] = {"originalEstimate": estimate}
+    if epic_field_id and task.parent_task_id is None:
+        # None clears an epic removed in Remo (updates only; see _epic_field_for).
+        fields[epic_field_id] = task.epic_key or None
     return fields, primary_name
 
 
@@ -214,7 +270,9 @@ def _is_required_field_error(exc: Exception) -> bool:
     )
 
 
-def _fingerprint(task: Task, labels: list[str], assignee_username: str | None) -> str:
+def _fingerprint(
+    task: Task, labels: list[str], assignee_username: str | None, epic_key: str | None = None
+) -> str:
     return task_fingerprint(
         title=task.title,
         description=task.description,
@@ -224,12 +282,16 @@ def _fingerprint(task: Task, labels: list[str], assignee_username: str | None) -
         estimate_minutes=task.estimate_minutes,
         assignee_username=assignee_username,
         labels=labels,
+        epic_key=epic_key,
     )
 
 
-async def _mark_synced(session: AsyncSession, task: Task, assignee_username: str | None) -> None:
+async def _mark_synced(
+    session: AsyncSession, task: Task, assignee_username: str | None, epic_key: str | None = None
+) -> None:
+    """`epic_key` is the epic Jira now holds (what was sent), so pulls compare like with like."""
     _people_rows, labels = await _people(session, task)
-    task.sync_fingerprint = _fingerprint(task, labels, assignee_username)
+    task.sync_fingerprint = _fingerprint(task, labels, assignee_username, epic_key)
     task.jira_sync_status = "synced"
     task.jira_sync_error = None
     task.jira_last_synced_at = _now()
@@ -299,22 +361,34 @@ async def push_create(session: AsyncSession, task_id: uuid.UUID) -> None:
     conn = await get_connection(session)
     if task is None or conn is None:
         return
-    fields, primary_name = await _fields(session, task, conn)
     label = remo_id_label(task.id)
     jql = f'project = "{conn.default_project_key}" AND labels = "{label}" ORDER BY created ASC'
     async with _client_for(conn) as client:
+        epic_field_id = await _epic_field_for(session, task, conn, client, update=False)
+        fields, primary_name = await _fields(session, task, conn, epic_field_id)
+        sent_epic = fields.get(epic_field_id) if epic_field_id else None
         found = await client.search(jql, max_results=1)
         issues = found.get("issues") or []
         if issues:
             created = issues[0]
         else:
             try:
-                created = await client.create_issue(fields)
+                try:
+                    created = await client.create_issue(fields)
+                except JiraError as exc:
+                    if not _is_epic_field_error(exc, epic_field_id, fields):
+                        raise
+                    # A bad or unknown epic must not block the task itself.
+                    _epic_skipped(session, task, str(exc)[:200])
+                    fields.pop(epic_field_id, None)  # type: ignore[arg-type]
+                    sent_epic = None
+                    created = await client.create_issue(fields)
             except JiraError as exc:
                 # Required custom/optional fields must not erase the Remo task — retry minimal.
                 if exc.status_code == 400 and _is_required_field_error(exc):
                     logger.warning("Jira create retry with minimal fields for %s: %s", task_id, exc)
                     created = await client.create_issue(_minimal_create_fields(fields))
+                    sent_epic = None
                     TaskRepository(session).add_event(
                         task.id,
                         "sync_warning",
@@ -332,7 +406,7 @@ async def push_create(session: AsyncSession, task_id: uuid.UUID) -> None:
         except Exception as exc:
             logger.warning("Jira status align skipped after create for %s: %s", key, exc)
         await _after_write(client, session, task, conn, key)
-    await _mark_synced(session, task, primary_name)
+    await _mark_synced(session, task, primary_name, sent_epic)
 
 
 async def push_update(session: AsyncSession, task_id: uuid.UUID) -> None:
@@ -345,12 +419,23 @@ async def push_update(session: AsyncSession, task_id: uuid.UUID) -> None:
     conn = await get_connection(session)
     if conn is None:
         return
-    fields, primary_name = await _fields(session, task, conn)
-    fields.pop("project", None)
-    fields.pop("issuetype", None)
     async with _client_for(conn) as client:
+        epic_field_id = await _epic_field_for(session, task, conn, client, update=True)
+        fields, primary_name = await _fields(session, task, conn, epic_field_id)
+        fields.pop("project", None)
+        fields.pop("issuetype", None)
+        sent_epic = fields.get(epic_field_id) if epic_field_id else None
         try:
-            await client.update_issue(task.jira_issue_key, fields)
+            try:
+                await client.update_issue(task.jira_issue_key, fields)
+            except JiraError as exc:
+                if not _is_epic_field_error(exc, epic_field_id, fields):
+                    raise
+                if task.epic_key:
+                    _epic_skipped(session, task, str(exc)[:200])
+                fields.pop(epic_field_id, None)  # type: ignore[arg-type]
+                sent_epic = None
+                await client.update_issue(task.jira_issue_key, fields)
         except JiraError as exc:
             if exc.status_code == 400 and _is_required_field_error(exc):
                 logger.warning("Jira update retry without optional fields for %s: %s", task_id, exc)
@@ -360,6 +445,7 @@ async def push_update(session: AsyncSession, task_id: uuid.UUID) -> None:
                     if key in fields
                 }
                 await client.update_issue(task.jira_issue_key, slim)
+                sent_epic = None
                 TaskRepository(session).add_event(
                     task.id,
                     "sync_warning",
@@ -373,7 +459,7 @@ async def push_update(session: AsyncSession, task_id: uuid.UUID) -> None:
         except Exception as exc:
             logger.warning("Jira status align skipped after update for %s: %s", task.jira_issue_key, exc)
         await _after_write(client, session, task, conn, task.jira_issue_key)
-    await _mark_synced(session, task, primary_name)
+    await _mark_synced(session, task, primary_name, sent_epic)
 
 
 async def push_transition(session: AsyncSession, task_id: uuid.UUID) -> None:
@@ -389,7 +475,9 @@ async def push_transition(session: AsyncSession, task_id: uuid.UUID) -> None:
     _fields_body, primary_name = await _fields(session, task, conn)
     async with _client_for(conn) as client:
         await _align_status(client, task, conn, task.jira_issue_key)
-    await _mark_synced(session, task, primary_name)
+    # Fields are not written here; assume Jira holds the epic last pushed.
+    held_epic = task.epic_key if conn.epic_link_field_id and task.parent_task_id is None else None
+    await _mark_synced(session, task, primary_name, held_epic)
 
 
 async def execute_job(session: AsyncSession, job_id: uuid.UUID) -> None:
@@ -503,7 +591,16 @@ async def resolve_jira_user(session: AsyncSession, jira_user: dict | None) -> tu
     return None, name
 
 
-def _incoming_fingerprint(fields: dict, status_map: dict | None) -> tuple[str, str, str, int | None]:
+def _incoming_epic(fields: dict, epic_field_id: str | None) -> tuple[bool, str | None]:
+    """(present, key): whether the payload carries the Epic Link field, and its value."""
+    if not epic_field_id or epic_field_id not in fields:
+        return False, None
+    return True, epic_key_from_jira(fields.get(epic_field_id))
+
+
+def _incoming_fingerprint(
+    fields: dict, status_map: dict | None, epic_field_id: str | None = None
+) -> tuple[str, str, str, int | None]:
     status_name = (fields.get("status") or {}).get("name")
     status = remo_status_from_jira(status_name, status_map)
     priority = jira_priority_to_remo((fields.get("priority") or {}).get("name"))
@@ -521,6 +618,7 @@ def _incoming_fingerprint(fields: dict, status_map: dict | None) -> tuple[str, s
         estimate_minutes=estimate,
         assignee_username=assignee_name,
         labels=labels,
+        epic_key=_incoming_epic(fields, epic_field_id)[1],
     )
     return fingerprint, status, priority, estimate
 
@@ -570,7 +668,7 @@ async def apply_issue(
     if not fields.get("summary"):
         return existing
 
-    fingerprint, status, priority, estimate = _incoming_fingerprint(fields, conn.status_map)
+    fingerprint, status, priority, estimate = _incoming_fingerprint(fields, conn.status_map, conn.epic_link_field_id)
     remote_dt = parse_jira_datetime(fields.get("updated")) or _now()
     jira_status = fields.get("status") or {}
     jira_status_id = str(jira_status.get("id") or "") or None
@@ -658,6 +756,10 @@ async def apply_issue(
         task.approval_status = "approved"
     task.status = status
     task.estimate_minutes = estimate
+    epic_present, epic_key = _incoming_epic(fields, conn.epic_link_field_id)
+    if epic_present and task.parent_task_id is None:
+        # Sub-tasks inherit the epic in Jira; their own epic_key is left alone.
+        task.epic_key = epic_key
     task.jira_issue_id = jira_id
     if key:
         task.jira_issue_key = key
