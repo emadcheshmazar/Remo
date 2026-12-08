@@ -7,6 +7,8 @@
 #   $CI_REGISTRY/bi/rwms-frontend:<tag>
 #   $CI_REGISTRY/bi/rwms-backend-base:<hash12>
 #   $CI_REGISTRY/bi/rwms-frontend-base:<hash12>
+#
+# Note: job image has /bin/sh only — keep this script POSIX (no bash arrays).
 
 .build-rules:
   rules:
@@ -23,7 +25,6 @@ build:images:
   variables:
     DOCKER_API_VERSION: "1.43"
   before_script:
-    # Login: user bi / REGISTRY_PASS → $CI_REGISTRY (registry.dariasystem.com)
     - |
       : "${REGISTRY_PASS:?REGISTRY_PASS is required}"
       echo "$REGISTRY_PASS" | docker login -u "$REGISTRY_USER" --password-stdin "$CI_REGISTRY"
@@ -37,11 +38,9 @@ build:images:
         . deploy/production.env
       fi
       set +a
-  # daria/docker defaults to /bin/sh — use bash for arrays / [[ ]]
   script:
     - |
-      bash -euo pipefail <<'SCRIPT'
-      # Validate compose files before build
+      set -eu
       cat > /tmp/compose.env <<'EOF'
       POSTGRES_USER=rwms
       POSTGRES_PASSWORD=ci-dummy
@@ -56,7 +55,8 @@ build:images:
       IMAGE_TAG=ci
       EOF
       docker compose -f compose/app.yml --env-file /tmp/compose.env config -q
-
+    - |
+      set -eu
       P="$CI_REGISTRY/$REGISTRY_NAMESPACE/$PROJECT_NAME"
       TAG="${CI_COMMIT_TAG:-sha-$CI_COMMIT_SHORT_SHA}"
       API_URL="${NEXT_PUBLIC_API_URL:-http://localhost:8080}"
@@ -67,24 +67,25 @@ build:images:
         CHANNEL_TAG="latest"
       fi
 
-      build_extra=()
+      # POSIX: accumulate docker build flags as a string (no bash arrays)
+      EXTRA=""
       if [ -n "${BUILD_ADD_HOST:-}" ]; then
-        build_extra+=(--add-host "$BUILD_ADD_HOST")
+        EXTRA="$EXTRA --add-host=$(printf '%s' "$BUILD_ADD_HOST")"
       fi
       if [ -n "${BUILD_PYTHON_IMAGE:-}" ]; then
-        build_extra+=(--build-arg "PYTHON_IMAGE=$BUILD_PYTHON_IMAGE")
+        EXTRA="$EXTRA --build-arg=PYTHON_IMAGE=$(printf '%s' "$BUILD_PYTHON_IMAGE")"
       fi
       if [ -n "${BUILD_NODE_IMAGE:-}" ]; then
-        build_extra+=(--build-arg "NODE_IMAGE=$BUILD_NODE_IMAGE")
+        EXTRA="$EXTRA --build-arg=NODE_IMAGE=$(printf '%s' "$BUILD_NODE_IMAGE")"
       fi
       if [ -n "${BUILD_PIP_INDEX_URL:-}" ]; then
-        build_extra+=(--build-arg "BUILD_PIP_INDEX_URL=$BUILD_PIP_INDEX_URL")
+        EXTRA="$EXTRA --build-arg=BUILD_PIP_INDEX_URL=$(printf '%s' "$BUILD_PIP_INDEX_URL")"
       fi
       if [ -n "${BUILD_PIP_TRUSTED_HOST:-}" ]; then
-        build_extra+=(--build-arg "BUILD_PIP_TRUSTED_HOST=$BUILD_PIP_TRUSTED_HOST")
+        EXTRA="$EXTRA --build-arg=BUILD_PIP_TRUSTED_HOST=$(printf '%s' "$BUILD_PIP_TRUSTED_HOST")"
       fi
       if [ -n "${BUILD_NPM_REGISTRY:-}" ]; then
-        build_extra+=(--build-arg "BUILD_NPM_REGISTRY=$BUILD_NPM_REGISTRY")
+        EXTRA="$EXTRA --build-arg=BUILD_NPM_REGISTRY=$(printf '%s' "$BUILD_NPM_REGISTRY")"
       fi
 
       echo "registry=$CI_REGISTRY namespace=$REGISTRY_NAMESPACE project=$PROJECT_NAME tag=$TAG channel=$CHANNEL_TAG"
@@ -93,10 +94,12 @@ build:images:
       BH="$(sha256sum backend/requirements.txt | cut -c1-12)"
       BBASE="$P-backend-base:$BH"
       if ! docker pull "$BBASE" >/dev/null 2>&1; then
-        docker build "${build_extra[@]}" --target deps -t "$BBASE" ./backend
+        # shellcheck disable=SC2086
+        docker build $EXTRA --target deps -t "$BBASE" ./backend
         docker push "$BBASE"
       fi
-      docker build "${build_extra[@]}" \
+      # shellcheck disable=SC2086
+      docker build $EXTRA \
         --build-arg "BASE_IMAGE=$BBASE" \
         --target app \
         -t "$P-backend:$TAG" \
@@ -109,10 +112,12 @@ build:images:
       FH="$(sha256sum frontend/package-lock.json | cut -c1-12)"
       FBASE="$P-frontend-base:$FH"
       if ! docker pull "$FBASE" >/dev/null 2>&1; then
-        docker build "${build_extra[@]}" --target deps -t "$FBASE" ./frontend
+        # shellcheck disable=SC2086
+        docker build $EXTRA --target deps -t "$FBASE" ./frontend
         docker push "$FBASE"
       fi
-      docker build "${build_extra[@]}" \
+      # shellcheck disable=SC2086
+      docker build $EXTRA \
         --build-arg "BASE_IMAGE=$FBASE" \
         --build-arg "NEXT_PUBLIC_API_URL=$API_URL" \
         --target app \
@@ -123,6 +128,5 @@ build:images:
       docker push "$P-frontend:$CHANNEL_TAG"
 
       echo "Built $P-backend:$TAG / $P-frontend:$TAG (channel=$CHANNEL_TAG)"
-      SCRIPT
   after_script:
     - docker logout "$CI_REGISTRY" >/dev/null 2>&1 || true
