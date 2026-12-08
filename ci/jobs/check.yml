@@ -41,7 +41,7 @@ check:ops:
       shellcheck -x -P SCRIPTDIR -e SC1091 \
         ops/deploy.sh ops/ssh-gate.sh ops/lib/common.sh \
         ops/scripts/healthcheck.sh ops/scripts/backup-db.sh \
-        ci/scripts/wait-for-postgres.sh
+        ci/scripts/wait-for-postgres.sh ci/scripts/prepare-deploy-ssh.sh
     - test -f deploy/development.env && test -f deploy/production.env && test -f deploy/.env.example && test -f compose/app.yml && test -f ci/variables.yml
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"

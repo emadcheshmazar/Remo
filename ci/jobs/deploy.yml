@@ -12,11 +12,10 @@
     - |
       : "${DEPLOY_HOST:?}" "${DEPLOY_PATH:?}" "${DEPLOY_USER:?}" \
         "${DEPLOY_SSH_KEY:?}" "${DEPLOY_KNOWN_HOSTS:?}" "${REGISTRY_PASS:?}"
-    - apk add --no-cache openssh-client tar bash
-    - install -m 700 -d ~/.ssh
-    - cp "$DEPLOY_SSH_KEY" ~/.ssh/id_deploy && chmod 600 ~/.ssh/id_deploy
-    - cp "$DEPLOY_KNOWN_HOSTS" ~/.ssh/known_hosts
-    - export SSH="ssh -i $HOME/.ssh/id_deploy -p ${DEPLOY_PORT:-22} -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$HOME/.ssh/known_hosts $DEPLOY_USER@$DEPLOY_HOST"
+    - apk add --no-cache openssh-client tar
+    - chmod +x ci/scripts/prepare-deploy-ssh.sh
+    - . ci/scripts/prepare-deploy-ssh.sh
+
   script:
     - TAG="${CI_COMMIT_TAG:-sha-$CI_COMMIT_SHORT_SHA}"
     - echo "deploying tag=$TAG target=$DEPLOY_TARGET → $DEPLOY_USER@$DEPLOY_HOST:$DEPLOY_PATH"
@@ -46,11 +45,10 @@
     - |
       : "${DEPLOY_HOST:?}" "${DEPLOY_PATH:?}" "${DEPLOY_USER:?}" \
         "${DEPLOY_SSH_KEY:?}" "${DEPLOY_KNOWN_HOSTS:?}"
-    - apk add --no-cache openssh-client bash
-    - install -m 700 -d ~/.ssh
-    - cp "$DEPLOY_SSH_KEY" ~/.ssh/id_deploy && chmod 600 ~/.ssh/id_deploy
-    - cp "$DEPLOY_KNOWN_HOSTS" ~/.ssh/known_hosts
-    - export SSH="ssh -i $HOME/.ssh/id_deploy -p ${DEPLOY_PORT:-22} -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$HOME/.ssh/known_hosts $DEPLOY_USER@$DEPLOY_HOST"
+    - apk add --no-cache openssh-client
+    - chmod +x ci/scripts/prepare-deploy-ssh.sh
+    - . ci/scripts/prepare-deploy-ssh.sh
+
   script:
     - $SSH "cd '$DEPLOY_PATH' && DEPLOY_TARGET='$DEPLOY_TARGET' ./ops/deploy.sh rollback"
 
