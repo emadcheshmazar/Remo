@@ -78,6 +78,28 @@ cmd_env() {
     done
   fi
 
+  # First deploy: generate required secrets if still empty (do not overwrite existing)
+  _env_val() {
+    local k="$1" line
+    line="$(grep -E "^${k}=" "$ENV_FILE" 2>/dev/null | tail -n1 || true)"
+    printf '%s' "${line#*=}"
+  }
+  _gen_secret() {
+    if command -v openssl >/dev/null 2>&1; then
+      openssl rand -hex 32
+    else
+      tr -dc 'A-Za-z0-9' </dev/urandom | head -c 48
+    fi
+  }
+  if [[ -z "$(_env_val SECRET_KEY)" ]]; then
+    upsert_env "$ENV_FILE" "SECRET_KEY" "$(_gen_secret)"
+    warn "SECRET_KEY was empty — generated on server (back up .env offline). Prefer GitLab Variable SECRET_KEY."
+  fi
+  if [[ -z "$(_env_val POSTGRES_PASSWORD)" ]]; then
+    upsert_env "$ENV_FILE" "POSTGRES_PASSWORD" "$(_gen_secret)"
+    warn "POSTGRES_PASSWORD was empty — generated on server (back up .env offline). Prefer GitLab Variable POSTGRES_PASSWORD."
+  fi
+
   chmod 600 "$ENV_FILE"
   ok ".env ready at ${ENV_FILE}"
 }
