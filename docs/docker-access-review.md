@@ -289,8 +289,8 @@ COMPOSE_PROJECT_NAME=rwms
 DOMAIN=rwms.example.com
 TLS_MODE=off
 PUBLIC_HEALTH_HOST=127.0.0.1
-BACKEND_PORT=8080
-FRONTEND_PORT=3210
+BACKEND_PORT=8081
+FRONTEND_PORT=3211
 
 CORS_ORIGINS=https://rwms.example.com
 NEXT_PUBLIC_API_URL=https://api.rwms.example.com
@@ -336,7 +336,7 @@ $DEPLOY_PATH/
 | محیط | `DEPLOY_TARGET` | Compose project | پورت‌های فعلی در env |
 |------|-----------------|-----------------|----------------------|
 | develop | `development` | `rwms-dev` | backend `8080`, frontend `3210` |
-| production | `production` | `rwms` | backend `8080`, frontend `3210` |
+| production | `production` | `rwms` | backend `8081`, frontend `3211` |
 
 اگر هر دو محیط روی **یک هاست** باشند، یا `DEPLOY_PATH` جدا لازم است یا حداقل پورت‌ها در یکی از envها باید فرق کند تا conflict نشود.
 
