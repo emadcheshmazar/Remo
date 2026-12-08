@@ -1,0 +1,43 @@
+# RWMS — GitLab CI/CD (Daria internal registry + Nexus)
+#
+# Stages (4): check → test → build → deploy
+#   check: lint:backend | lint:frontend | check:ops | check:secrets
+#   test:  backend:test
+#   build: build:images          (develop / master / tag)
+#   deploy: auto develop|production
+#
+# CI defaults live in ci/variables.yml — app `.env` is local-only.
+# Secrets live in GitLab Variables — never in git.
+
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS
+      when: never
+    - if: $CI_COMMIT_BRANCH
+    - if: $CI_COMMIT_TAG
+
+stages:
+  - check
+  - test
+  - build
+  - deploy
+
+include:
+  - local: ci/variables.yml
+  - local: ci/templates.yml
+  - local: ci/jobs/check.yml
+  - local: ci/jobs/test.yml
+  - local: ci/jobs/build.yml
+  - local: ci/jobs/deploy.yml
+
+default:
+  interruptible: true
+  tags:
+    - $RUNNER_TAG
+
+.docker_login:
+  before_script:
+    - |
+      : "${REGISTRY_PASS:?REGISTRY_PASS is required}"
+      echo "$REGISTRY_PASS" | docker login -u "$REGISTRY_USER" --password-stdin "$CI_REGISTRY"

@@ -1,3 +1,7 @@
+# Local laptop stack (bind mounts + hot reload).
+# Server deploy (develop/production): compose/app.yml via ops/deploy.sh
+name: rwms-dev
+
 services:
   db:
     image: postgres:16-alpine
@@ -17,9 +21,14 @@ services:
       retries: 5
 
   backend:
-    build: ./backend
+    build:
+      context: ./backend
+      target: app
     restart: unless-stopped
+    # Local bind-mount needs host-writable perms; production image runs as appuser.
+    user: "0:0"
     environment:
+      APP_ENV: development
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-rwms}:${POSTGRES_PASSWORD:-rwms}@db:5432/${POSTGRES_DB:-rwms}
       SECRET_KEY: ${SECRET_KEY:-changeme_in_production}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3210}
@@ -32,8 +41,12 @@ services:
         condition: service_healthy
 
   frontend:
-    build: ./frontend
+    build:
+      context: ./frontend
+      target: deps
     restart: unless-stopped
+    working_dir: /app
+    command: ["npm", "run", "dev"]
     environment:
       NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8080}
     ports:

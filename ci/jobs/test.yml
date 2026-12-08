@@ -1,0 +1,35 @@
+# Stage: test
+
+backend:test:
+  stage: test
+  image: $PYTHON_IMAGE
+  extends: .backend-pip-cache
+  services:
+    - name: postgres:16-alpine
+      alias: postgres
+  variables:
+    POSTGRES_USER: rwms
+    POSTGRES_PASSWORD: rwms
+    POSTGRES_DB: rwms
+    DATABASE_URL: postgresql+asyncpg://rwms:rwms@postgres:5432/rwms
+    SECRET_KEY: ci-test-secret
+    PIP_INDEX_URL: https://nexus.dariasystem.ir/repository/pypi-group/simple
+    PIP_TRUSTED_HOST: nexus.dariasystem.ir
+  before_script:
+    - export DEBIAN_FRONTEND=noninteractive
+    - apt-get update -qq && apt-get install -y -qq postgresql-client >/dev/null
+    - chmod +x ci/scripts/wait-for-postgres.sh
+    - ./ci/scripts/wait-for-postgres.sh postgres 5432 rwms 60
+    - pip install -r backend/requirements.txt
+  script:
+    - cd backend
+    - pytest -q --tb=short --maxfail=5 --junitxml=report.xml
+  artifacts:
+    when: always
+    reports:
+      junit: backend/report.xml
+    expire_in: 7 days
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH
+    - if: $CI_COMMIT_TAG
